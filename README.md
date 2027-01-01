@@ -19,7 +19,7 @@ Eine EXE genügt, installiert wird nichts.
 
 | | Blood-Version 2.2.0 | Rust-Version 2.2.0 | C++-Original 1.7.2 |
 | --- | --- | --- | --- |
-| Datei | `EldenRingBossCounter.exe` | `EldenRingBossCounter-Rust.exe` | `EldenRingBossCounter-Original-1.7.2.exe` |
+| Datei | `EldenRingBossCounter-Blood.exe` | `EldenRingBossCounter-Rust.exe` | `EldenRingBossCounter-Original-1.7.2.exe` |
 | Sprache | Deutsch | Deutsch | Englisch |
 | Start | wartet sofort neben der Uhr | wartet sofort neben der Uhr | fragt zuerst; „Play offline“ startet das Spiel ohne Anti-Cheat |
 | Liste aller Bosse, Export, Updates, Autostart | ja | ja | nein |
@@ -36,7 +36,7 @@ Alle drei nutzen dieselben Ergebnisse, beim Wechseln geht also nichts verloren. 
 
 ## Benutzen (Blood- und Rust-Version)
 
-1. `EldenRingBossCounter.exe` oder `EldenRingBossCounter-Rust.exe` starten. Es erscheint ein Symbol unten rechts neben der Uhr.
+1. `EldenRingBossCounter-Blood.exe` oder `EldenRingBossCounter-Rust.exe` starten. Es erscheint ein Symbol unten rechts neben der Uhr.
 2. Elden Ring wie gewohnt starten, **offline und ohne Easy Anti-Cheat**. Bildschirmmodus: randloses Fenster.
 
 Mehr ist nicht nötig. Der Counter findet das Spiel selbst, zählt, speichert und wartet danach auf den
@@ -138,7 +138,7 @@ Während Elden Ring läuft, fragt er nicht. Sonst nutzt der Counter das Internet
 
 **Neue Version veröffentlichen:** Die Nummer steht in `package.blood`, `main.blood` und `rust/Cargo.toml` und muss überall
 gleich sein. Das Release auf GitHub heißt genauso, zum Beispiel `v2.3.0`, und die Dateien darin müssen
-`EldenRingBossCounter.exe` und `EldenRingBossCounter-Rust.exe` heißen. Sonst findet der Counter das Update nicht.
+`EldenRingBossCounter-Blood.exe` und `EldenRingBossCounter-Rust.exe` heißen. Sonst findet der Counter das Update nicht.
 
 ## Lizenz und Herkunft
 

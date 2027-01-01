@@ -303,7 +303,7 @@ mod tests {
         assert!(found("v2.9.0", FILE, url, &hash).is_none());
         assert!(found("v2.8.9", FILE, url, &hash).is_none());
         assert!(found("v3", FILE, url, &hash).is_none());
-        assert!(found("v3.0.0", "EldenRingBossCounter.exe", url, &hash).is_none());
+        assert!(found("v3.0.0", "EldenRingBossCounter-Blood.exe", url, &hash).is_none());
         assert!(found("v3.0.0", FILE, "https://github.com.evil.example/b.exe", &hash).is_none());
         assert!(found("v3.0.0", FILE, url, "").is_none());
     }

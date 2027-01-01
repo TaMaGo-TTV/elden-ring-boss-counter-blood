@@ -10,7 +10,7 @@ namespace erbc
 // The repository by its number. Names can be given up and then belong to someone else.
 const RELEASE: str = "https://api.github.com/repositories/1520936415/releases/latest"
 const DOWNLOADS: str = "https://github.com/"
-const FILE: str = "EldenRingBossCounter.exe"
+const FILE: str = "EldenRingBossCounter-Blood.exe"
 const TITLE: str = "Elden Ring Boss Counter"
 
 // GitHub's answer, the parts we need
