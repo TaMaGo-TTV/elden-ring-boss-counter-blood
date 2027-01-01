@@ -703,6 +703,7 @@ priv fn App.tick(mut a: App) needs { Win, std.sys.Fs } {
             a.next_list = 0
         }
         if !before && a.tracker.is_fighting() { a.look.book = false }
+        if a.look.in_game { a.tracker.keep_total() }
         // which bosses are defeated, more often while someone looks at the list
         if a.look.in_game && t >= a.next_list {
             let found = a.reader.flags_set(a.list.flags())

@@ -656,6 +656,9 @@ impl App {
         if !before && self.tracker.is_fighting() {
             self.look.book = false;
         }
+        if self.look.in_game {
+            self.tracker.keep_total();
+        }
         // which bosses are defeated, more often while someone looks at the list
         if self.look.in_game && t >= self.next_list {
             let flags = self.list.flags();

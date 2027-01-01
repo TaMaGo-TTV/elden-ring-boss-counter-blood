@@ -90,6 +90,7 @@ for (const p of lines('list')) {
 for (const p of lines('data')) {
   const k = people.at(-1);
   if (p[0] === 'S') people.push({ name: p[1], deaths: Math.max(0, +p[2] + +p[4]), played: +p[3], journey: 0, beaten: null, fights: [] });
+  if (p[0] === 'T') k.deaths = +p[1];
   if (p[0] === 'F') { k.journey = +p[1]; k.beaten = new Set(p[2].split(',')); }
   if (p[0] === 'B') k.fights.push({ name: p[2], journey: parseInt(p[1]) || 0, time: +p[4], deaths: +p[5], won: p[6] === '1', first: +p[8], when: +p[9], earlier: [] });
   if (p[0] === 'W') k.fights.at(-1).earlier.push({ time: +p[1], deaths: +p[2], when: +p[3] });

@@ -82,6 +82,8 @@ pub struct Record {
 #[derive(Clone, Default)]
 pub struct Book {
     pub name: String,
+    /// Deaths as last shown, also the ones from before the counter was used.
+    pub total: Option<i64>,
     /// `None` until it has been read.
     pub record: Option<Record>,
     pub bosses: Vec<Entry>,
@@ -594,6 +596,16 @@ impl Tracker {
             return None;
         }
         of(p, "death", 0)
+    }
+
+    /// Keeps the number of deaths on screen for the export.
+    pub fn keep_total(&mut self) {
+        let n = Some(self.total_deaths());
+        let Some(i) = self.data.find(&self.character) else { return };
+        if self.data.books[i].total != n {
+            self.data.books[i].total = n;
+            self.dirty = true;
+        }
     }
 
     /// Keeps what the game says about the bosses of this character.
