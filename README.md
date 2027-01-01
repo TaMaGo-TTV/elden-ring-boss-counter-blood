@@ -4,7 +4,7 @@ Zählt bei Elden Ring automatisch Bosskämpfe, Zeit und Tode und zeigt sie oben 
 
 ## Herunterladen
 
-Alle drei Programme liegen unter [Releases](https://github.com/TaMaGo-TTV/elden-ring-boss-counter-blood/releases/latest).
+Alle drei Programme liegen unter [Releases](https://github.com/TaMaGoAway/elden-ring-boss-counter-blood/releases/latest).
 Eine EXE genügt, installiert wird nichts.
 
 | | Blood-Version 2.0.0 | Rust-Version 2.1.0 | C++-Original 1.7.2 |
