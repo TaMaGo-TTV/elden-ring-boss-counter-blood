@@ -1,0 +1,760 @@
+// Copyright (c) 2026 kolozmieczem
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Modified 2027: ported from C++ (src/main.cpp) to Blood. No start window, sleeps while there is
+// nothing to do, restarts itself after a crash, can start with Windows.
+
+/// The program: waits for the game, attaches by itself, counts, draws and saves.
+namespace erbc
+
+const NAME: str = "EldenRingBossCounter"
+const VERSION: str = "2.0.0"
+const GAME_VERSION: str = "2.7.2"
+const HKCU: u64 = 0xFFFF_FFFF_8000_0001
+const RUN_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+
+// own window messages
+const TRAY: u32 = 0x8000
+const AGAIN: u32 = 0x8001 // the program was started a second time, the original sends the same
+const MENU: u32 = 0x8002
+const TASKBAR: u32 = 0x8003
+const QUIT: u32 = 0x8004
+const SAVE: u32 = 0x8005
+
+const KEYS: [i32; 7] = [0x76, 0x77, 0x21, 0x22, 0x24, 0x23, 0x2D] // F7 F8 PgUp PgDn Home End Insert
+
+priv struct App {
+    priv dir: str
+    priv hwnd: u64 = 0
+    priv tray: Vec<u8> = []
+    priv told: Vec<u64> = []
+    priv fonts: Fonts
+    priv tracker: Tracker
+    priv reader: Reader = Reader {}
+    priv game: u64 = 0
+    priv pid: u32 = 0
+    priv located: bool = false
+    priv locate_since: u64 = 0
+    priv next_scan: u64 = 0
+    priv next_process: u64 = 0
+    priv guarded: bool = false
+    priv denied: bool = false
+    priv serial: i64 = 0
+    priv slot_b: bool = false
+    priv failures: i64 = 0
+    priv saved_at: i64 = 0
+    priv log_size: u64 = 0
+    priv look: Look = Look {}
+    priv renamed: str = ""
+    priv prefix: str = ""
+    priv last_js: str = ""
+    priv toast_until: u64 = 0
+    priv down: Vec<bool> = [false, false, false, false, false, false, false]
+    priv presses: Vec<i64> = [0, 0, 0, 0, 0, 0, 0]
+    priv focused: bool = false
+    priv shown: bool = false
+    priv signature: str = ""
+    priv dc: u64 = 0
+    priv bitmap: u64 = 0
+    priv empty_bitmap: u64 = 0
+    priv bits: u64 = 0
+    priv bitmap_w: u64 = 0
+    priv bitmap_h: u64 = 0
+    priv draw_failures: i64 = 0
+}
+
+/// Runs inside Windows calls, so it only passes the interesting messages on to the main loop.
+@c_fn("erbc_wndproc")
+pub fn on_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
+    if m == TRAY {
+        if l == 0x205 || l == 0x202 { let _ = Win.post(h, MENU, 0, 0) }
+        return 0
+    }
+    if m == 0x10 {
+        let _ = Win.post(h, QUIT, 0, 0)
+        return 0
+    }
+    // Windows is about to shut down
+    if m == 0x11 { let _ = Win.post(h, SAVE, 0, 0) }
+    if m >= 0xC000 { let _ = Win.post(h, TASKBAR, m.to_u64(), 0) }
+    Win.default_proc(h, m, w, l)
+}
+
+/// Milliseconds since 1970.
+priv fn wall() -> i64 needs { Win } {
+    let t: u64 = 0
+    Win.system_time(mut t)
+    (t / 10000).to_i64() - 11644473600000
+}
+
+priv fn clock_text(sep: str, gap: str, colon: str) -> str needs { Win } {
+    let t: [u16; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    Win.local_time(mut t)
+    let p = [two(x.to_u32()) for x in t]
+    "${p[0]}$sep${p[1]}$sep${p[3]}$gap${p[4]}$colon${p[5]}$colon${p[6]}"
+}
+
+priv fn App.log(mut a: App, s: str) needs { Win, std.sys.Fs } {
+    let path = "${a.dir}\\log.txt"
+    if a.log_size > 1000000 {
+        a.log_size = 0
+        let _ = try std.sys.Fs.rename(path, "${a.dir}\\log_old.txt")
+    }
+    // append only, others may read
+    let h = Win.create_file(wide(path), 4, 7, 0, 4, 0, 0)
+    if h == std.u64.MAX { return }
+    let line = "${clock_text("-", " ", ":")}  $s\r\n"
+    let done: u32 = 0
+    let _ = Win.write_file(h, line, line.len().to_u32(), mut done, 0)
+    let _ = Win.close(h)
+    a.log_size += line.len()
+}
+
+// tray icon
+
+priv fn put_text(mut b: Vec<u8>, at: u64, s: str, room: u64) {
+    let w = wide(s)
+    for i in 0..room {
+        let u: u16 = if i < w.len() && i + 1 < room { w[i] } else { 0 }
+        b.put_u16_le(at + 2 * i, u)
+    }
+}
+
+priv fn App.tray_send(mut a: App, what: u32, flags: u32) needs { Win } {
+    a.tray.put_u32_le(20, flags)
+    let _ = Win.tray(what, a.tray)
+}
+
+priv fn App.tray_start(mut a: App, icon: u64) needs { Win } {
+    a.tray = Vec.filled(976, 0)
+    a.tray.put_u32_le(0, 976)
+    a.tray.put_u64_le(8, a.hwnd)
+    a.tray.put_u32_le(16, 1)
+    a.tray.put_u32_le(24, TRAY)
+    a.tray.put_u64_le(32, icon)
+    put_text(mut a.tray, 40, "Boss Counter: wartet auf Elden Ring", 128)
+    a.tray_send(0, 7)
+}
+
+priv fn App.tip(mut a: App, s: str) needs { Win } {
+    if narrow(a.tray.view_of()[40..296]) == s { return }
+    put_text(mut a.tray, 40, s, 128)
+    a.tray_send(1, 4)
+}
+
+/// Every message is shown once per game start, the ones with id 0 always.
+priv fn App.balloon(mut a: App, id: u64, s: str) needs { Win } {
+    if id != 0 {
+        if a.told.contains(id) { return }
+        a.told.push(id)
+    }
+    put_text(mut a.tray, 304, s, 256)
+    put_text(mut a.tray, 820, "Elden Ring Boss Counter", 64)
+    a.tray.put_u32_le(948, 1)
+    a.tray_send(1, 0x10)
+}
+
+priv fn own_path() -> str needs { Win } {
+    let b: Vec<u16> = Vec.filled(1024, 0)
+    let n = Win.module_path(0, mut b, 1024)
+    let bytes: Vec<u8> = []
+    for i in 0..n.to_u64() { bytes.push_u16_le(b[i]) }
+    narrow(bytes)
+}
+
+priv fn autostart_on() -> bool needs { Win } {
+    let b: Vec<u16> = Vec.filled(1100, 0)
+    let n: u32 = 2200
+    if Win.reg_get(HKCU, wide(RUN_KEY), wide(NAME), 2, 0, mut b, mut n) != 0 { return false }
+    let bytes: Vec<u8> = []
+    for u in b { bytes.push_u16_le(u) }
+    narrow(bytes) == "\"${own_path()}\""
+}
+
+priv fn App.toggle_autostart(mut a: App) needs { Win, std.sys.Fs } {
+    if autostart_on() {
+        let e = Win.reg_delete(HKCU, wide(RUN_KEY), wide(NAME))
+        a.log("autostart off, result $e")
+    } else {
+        let v = wide("\"${own_path()}\"")
+        let e = Win.reg_set(HKCU, wide(RUN_KEY), wide(NAME), 1, v, (v.len() * 2).to_u32())
+        a.log("autostart on, result $e")
+    }
+}
+
+/// True when the user wants to quit.
+priv fn App.menu(mut a: App) -> bool needs { Win, std.sys.Fs } {
+    let m = Win.create_menu()
+    let _ = Win.add_item(m, 0, 1, wide("Ergebnisse öffnen"))
+    let _ = Win.add_item(m, 0, 2, wide("OBS-Overlay-Ordner öffnen"))
+    let _ = Win.add_item(m, 0x800, 0, wide(""))
+    let _ = Win.add_item(m, if autostart_on() { 8 } else { 0 }, 3, wide("Mit Windows starten"))
+    let _ = Win.add_item(m, 0x800, 0, wide(""))
+    let _ = Win.add_item(m, 0, 9, wide("Beenden"))
+    let p: [i32; 2] = [0, 0]
+    let _ = Win.cursor(mut p)
+    let _ = Win.set_foreground(a.hwnd)
+    let c = Win.track_menu(m, 0x180, p[0], p[1], 0, a.hwnd, 0)
+    let _ = Win.destroy_menu(m)
+    if c == 1 { let _ = Win.shell_open(0, wide("open"), wide(a.dir), 0, 0, 5) }
+    if c == 2 { let _ = Win.shell_open(0, wide("open"), wide("${a.dir}\\obs"), 0, 0, 5) }
+    if c == 3 { a.toggle_autostart() }
+    c == 9
+}
+
+// results
+
+priv fn results_path(dir: str, b: bool) -> str { if b { "$dir\\results_b.txt" } else { "$dir\\results_a.txt" } }
+
+/// `.None` when the file exists but cannot be read. Antivirus may hold it for a moment.
+priv fn read_patiently(path: str) -> Option<Vec<u8>> needs { Win, std.sys.Fs } {
+    for _ in 0..300u64 {
+        if !(std.sys.Fs.exists(path) ?? true) { return .Some([]) }
+        if (try std.sys.Fs.read(path)) is .Ok(b) { return .Some(b.clone()) }
+        Win.sleep(100)
+    }
+    .None
+}
+
+/// Keeps the last 15 starts. Answers the newest good backup, in case both files are damaged.
+priv fn backups(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    if (try std.sys.Fs.list("$dir\\backup")) is .Ok(list) {
+        for e in list {
+            if e.name.contains("_results_") && e.name.ends_with(".txt") && !e.name.contains("damaged") { names.push(e.name.clone()) }
+        }
+    }
+    names.sort()
+    names
+}
+
+/// Loads the results. `.None` when a file is locked, nothing may be overwritten then.
+priv fn App.open_results(mut a: App) -> bool needs { Win, std.sys.Fs } {
+    let stamp = clock_text("", "_", "")
+    let best: i64 = -1
+    let damaged = false
+    let _ = try std.sys.Fs.make_dir_all("${a.dir}\\backup")
+    for b in [false, true] {
+        let path = results_path(a.dir, b)
+        let .Some(bytes) = read_patiently(path) else { return false }
+        if bytes.is_empty() { continue }
+        let loaded = parse_results(bytes)
+        let kind = if loaded.is_some() { "results" } else { "damaged_results" }
+        let _ = try std.sys.Fs.write("${a.dir}\\backup\\${stamp}_${kind}_${if b { "b" } else { "a" }}.txt", bytes.clone())
+        if loaded is .Some(l) {
+            if l.serial > best {
+                best = l.serial
+                a.serial = l.serial
+                a.slot_b = !b
+                a.tracker = Tracker.new(l.data.clone())
+            }
+        } else {
+            damaged = true
+            a.log("damaged results file, copy kept in backup")
+        }
+    }
+    let old = backups(a.dir)
+    if best < 0 && damaged {
+        let i = old.len()
+        let newest = ""
+        while i > 0 {
+            i -= 1
+            // both files of one start belong together
+            if best >= 0 && !old[i].starts_with(newest) { break }
+            let bytes = std.sys.Fs.read("${a.dir}\\backup\\${old[i]}") ?? []
+            if parse_results(bytes) is .Some(l) && l.serial > best {
+                best = l.serial
+                newest = old[i][0..std.num.min(15, old[i].floor_char_boundary(15))].clone()
+                a.serial = l.serial
+                a.tracker = Tracker.new(l.data.clone())
+            }
+        }
+        if best >= 0 { a.log("results restored from backup") }
+    }
+    if old.len() > 30 {
+        for i in 0..old.len() - 30 { let _ = try std.sys.Fs.remove("${a.dir}\\backup\\${old[i]}") }
+    }
+    true
+}
+
+priv fn App.persist(mut a: App, force: bool) needs { Win, std.sys.Fs } {
+    let t = wall()
+    let since = (t - a.saved_at).abs()
+    if !force {
+        if !a.tracker.dirty && !(a.tracker.is_fighting() && since > 5000) { return }
+        if a.failures > 0 && since < 3000 { return }
+    }
+    a.saved_at = t
+    let bytes: Vec<u8> = []
+    bytes.push_str(a.tracker.data.file(a.serial + 1))
+    let path = results_path(a.dir, a.slot_b)
+    let saved = (try std.sys.Fs.write(path, bytes)).is_ok()
+    if !saved {
+        // the file may be read-only
+        let _ = Win.set_attributes(wide(path), 0x80)
+        saved = (try std.sys.Fs.write(path, bytes)).is_ok()
+    }
+    if saved {
+        a.serial += 1
+        a.slot_b = !a.slot_b
+        a.failures = 0
+        a.tracker.dirty = false
+        return
+    }
+    a.failures += 1
+    if a.failures == 1 { a.log("could not save results") }
+    if a.failures == 10 { a.balloon(4, "Die Ergebnisse können nicht gespeichert werden. Prüfe freien Speicherplatz und Ordnerrechte.") }
+}
+
+priv fn js(s: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len() + 2)
+    o.push_byte('"')
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' || c == '\\' { o.push_byte('\\') }
+        if c == '<' { o.push_str("\\x3c") } else { o.push_byte(c) }
+    }
+    o.push_byte('"')
+    std.text.from_utf8_lossy(o.view_of())
+}
+
+priv fn App.write_obs(mut a: App, card: Option<Card>, playing: bool) needs { std.sys.Fs } {
+    let s = "update({game:${if playing { "1" } else { "0" }},time:${js(time_text(a.look.igt, true))},deaths:${js(deaths_text(a.tracker.total_deaths()))}"
+    if card is .Some(c) {
+        s.push(",boss:${js(c.short)},state:${js(c.state)},btime:${js(time_text(c.time, false))},bdeaths:${js(deaths_text(c.deaths))}")
+    }
+    s.push("})\n")
+    if s == a.last_js { return }
+    if (try std.sys.Fs.write_atomic("${a.dir}\\obs\\state.js", s)).is_ok() { a.last_js = s }
+}
+
+// the game process
+
+priv fn App.detach(mut a: App, why: str) needs { Win, std.sys.Fs } {
+    if a.game != 0 {
+        a.log("detached: $why")
+        let _ = Win.close(a.game)
+    }
+    a.game = 0
+    a.pid = 0
+    a.reader = Reader {}
+    a.located = false
+    a.look.book = false
+    a.look.has_character = false
+    a.renamed = ""
+    a.told.clear()
+    a.tracker.step(Snapshot { loading: true }, wall())
+    a.persist(true)
+}
+
+/// "2.7.2" from the version resource of a program.
+priv fn file_version(path: str) -> str needs { Win } {
+    let zero: u32 = 0
+    let name = wide(path)
+    let n = Win.version_size(name, mut zero)
+    if n == 0 { return "?" }
+    let b: Vec<u8> = Vec.filled(n.to_u64(), 0)
+    if Win.version_info(name, 0, n, mut b) == 0 { return "?" }
+    let i: u64 = 0
+    while i + 16 <= b.len() {
+        if std.bytes.load_u32_le(b, i) == 0xFEEF04BD {
+            let ms = std.bytes.load_u32_le(b, i + 8)
+            let ls = std.bytes.load_u32_le(b, i + 12)
+            return "${ms >> 16}.${ms & 65535}.${ls >> 16}"
+        }
+        i += 4
+    }
+    "?"
+}
+
+priv struct Modules {
+    priv base: u64 = 0
+    priv path: str = ""
+    priv battleworld: bool = false
+    priv names: str = ""
+}
+
+priv fn modules_of(pid: u32) -> Modules needs { Win } {
+    let out = Modules {}
+    let s = Win.snapshot(8, pid)
+    if s == std.u64.MAX { return out }
+    let e: Vec<u8> = Vec.filled(1080, 0)
+    e.put_u32_le(0, 1080)
+    let more = Win.module_first(s, mut e)
+    while more != 0 {
+        let name = narrow(e.view_of()[48..560])
+        let path = narrow(e.view_of()[560..1080])
+        let low = std.text.ascii_lower_str(path)
+        if std.text.ascii_lower_str(name) == "eldenring.exe" {
+            out.base = std.bytes.load_u64_le(e, 24)
+            out.path = path.clone()
+        }
+        if low.contains("battleworld") { out.battleworld = true }
+        if !low.contains("\\windows\\") && out.names.len() < 1500 { out.names.push("$name ") }
+        more = Win.module_next(s, mut e)
+    }
+    let _ = Win.close(s)
+    out
+}
+
+priv fn App.find_game(mut a: App) needs { Win, std.sys.Fs } {
+    let s = Win.snapshot(2, 0)
+    if s == std.u64.MAX { return }
+    let e: Vec<u8> = Vec.filled(568, 0)
+    e.put_u32_le(0, 568)
+    let pid: u32 = 0
+    let guarded = false
+    let more = Win.process_first(s, mut e)
+    while more != 0 {
+        // most programs are ruled out by their first letter
+        let c = e[44] | 32
+        if c == 'e' || c == 's' {
+            let name = std.text.ascii_lower_str(narrow(e.view_of()[44..564]))
+            if name == "eldenring.exe" { pid = std.bytes.load_u32_le(e, 8) }
+            if name.starts_with("easyanticheat") || name == "start_protected_game.exe" { guarded = true }
+        }
+        more = Win.process_next(s, mut e)
+    }
+    let _ = Win.close(s)
+    if guarded != a.guarded { a.log(if guarded { "Easy Anti-Cheat is running, not attaching" } else { "Easy Anti-Cheat is gone" }) }
+    a.guarded = guarded
+    if guarded {
+        if a.game != 0 { a.detach("Easy Anti-Cheat") }
+        a.tip("Boss Counter: pausiert, Easy Anti-Cheat läuft")
+        if pid != 0 { a.balloon(1, "Pausiert: Das Spiel läuft mit Easy Anti-Cheat. Der Counter zählt nur offline ohne Anti-Cheat.") }
+        return
+    }
+    if pid == 0 {
+        a.denied = false
+        a.tip("Boss Counter: wartet auf Elden Ring")
+        return
+    }
+    if a.game != 0 { return }
+    // read memory, query limited information, wait
+    let h = Win.open_process(0x101010, 0, pid)
+    if h == 0 {
+        let code = Win.last_error()
+        if !a.denied { a.log("cannot open the game process, error $code") }
+        a.denied = true
+        a.tip("Boss Counter: Spiel läuft als Administrator")
+        a.balloon(2, "Das Spiel läuft als Administrator. Beende den Counter und starte ihn auch als Administrator.")
+        return
+    }
+    let m = modules_of(pid)
+    if m.base == 0 {
+        let _ = Win.close(h)
+        return
+    }
+    a.game = h
+    a.pid = pid
+    a.prefix = if m.battleworld { "Battleworld, " } else { "" }
+    a.reader = Reader.new(h, m.base)
+    a.located = false
+    a.locate_since = Win.ticks()
+    a.next_scan = a.locate_since + 500
+    let version = file_version(m.path)
+    let note = if version == GAME_VERSION { "" } else { " (untested, expected $GAME_VERSION)" }
+    a.log("game $version$note, modules: ${m.names}")
+    if version == GAME_VERSION {
+        a.tip("Boss Counter: läuft und zählt automatisch")
+    } else {
+        a.tip("Boss Counter: andere Spielversion, Werte evtl. falsch")
+        a.balloon(3, "Diese Spielversion ist nicht 1.17.2. Der Counter zeigt vielleicht falsche Werte, bis er angepasst ist.")
+    }
+}
+
+// keys and drawing
+
+priv fn App.poll_keys(mut a: App) needs { Win } {
+    for i in 0..7u64 {
+        let down = a.focused && Win.key_state(KEYS[i]) < 0
+        if down && !a.down[i] { a.presses[i] += 1 }
+        a.down[i] = down
+    }
+}
+
+priv fn App.handle_keys(mut a: App, t: u64) {
+    let p = a.presses.clone()
+    for i in 0..7u64 { a.presses[i] = 0 }
+    if p[1] > 0 {
+        a.tracker.data.view_mode = (a.tracker.data.view_mode + p[1]) % 3
+        a.tracker.dirty = true
+        let m = a.tracker.data.view_mode
+        a.look.message = if m == 0 { "Großer Counter" } else if m == 1 { "Kleiner Counter" } else { "Counter ausgeblendet" }
+        a.toast_until = t + 1500
+    }
+    if p[0] % 2 == 1 { a.look.book = !a.look.book }
+    if !a.look.book { return }
+    let .Some(b) = a.tracker.data.find(a.tracker.character) else { return }
+    let v = sorted_bosses(a.tracker.data.books[b])
+    if v.is_empty() { return }
+    let at: i64 = 0
+    for i in 0..v.len() {
+        if a.tracker.data.books[b].bosses[v[i]].id == a.look.selected { at = i.to_i64() }
+    }
+    at = std.num.clamp(at + p[3] - p[2], 0, v.len().to_i64() - 1)
+    let key = a.tracker.data.books[b].bosses[v[at.to_u64()]].id.clone()
+    a.look.selected = key.clone()
+    if p[5] != p[4] { a.tracker.adjust(key, p[5] - p[4], false) }
+    if p[6] % 2 == 1 { a.tracker.adjust(key, 0, true) }
+}
+
+priv fn App.hide(mut a: App) needs { Win } {
+    if a.shown { let _ = Win.show(a.hwnd, 0) }
+    a.shown = false
+    a.signature = ""
+}
+
+/// Makes sure the bitmap has the size of the picture.
+priv fn App.prepare_bitmap(mut a: App, w: u64, h: u64) -> bool needs { Win } {
+    if a.bitmap != 0 && a.bitmap_w == w && a.bitmap_h == h { return true }
+    if a.dc == 0 { a.dc = Win.create_dc(0) }
+    if a.dc == 0 { return false }
+    if a.bitmap != 0 {
+        let _ = Win.select(a.dc, a.empty_bitmap)
+        let _ = Win.delete_object(a.bitmap)
+        a.bitmap = 0
+    }
+    // top-down, 32 bits
+    let info: [u32; 10] = [40, w.to_u32(), (0 - h.to_i32()).to_u32(), 0x0020_0001, 0, 0, 0, 0, 0, 0]
+    let bits: u64 = 0
+    let made = Win.create_dib(a.dc, info, 0, mut bits, 0, 0)
+    if made == 0 { return false }
+    a.bitmap = made
+    a.bits = bits
+    a.bitmap_w = w
+    a.bitmap_h = h
+    let old = Win.select(a.dc, a.bitmap)
+    if a.empty_bitmap == 0 { a.empty_bitmap = old }
+    true
+}
+
+priv fn App.paint(mut a: App, x: i32, y: i32, w: u64, h: u64, card: Option<Card>) needs { Win, std.sys.Fs } {
+    let s = "$x,$y,${w}x$h|${a.tracker.data.view_mode}|${a.look.in_game}|${a.look.book}|${a.look.message}|${a.look.selected}|${a.tracker.total_deaths()}|"
+    if a.look.book || card.is_none() { s.push("${a.look.igt / 1000}") }
+    if card is .Some(c) { s.push("${c.state}${c.short}${c.time / 1000}z${c.deaths}") }
+    if a.look.book {
+        if a.tracker.data.find(a.tracker.character) is .Some(i) {
+            for b in a.tracker.data.books[i].bosses { s.push("${b.deaths}${b.beaten}") }
+        }
+    }
+    if s == a.signature { return }
+    let .Some(c) = draw(a.tracker, a.look, a.fonts, w, h) else {
+        a.hide()
+        a.signature = s
+        return
+    }
+    if !a.prepare_bitmap(c.w, c.h) { return }
+    Win.copy_pixels(a.bits, c.px, c.w * c.h * 4)
+    c.draw_text(a.fonts, a.bits)
+    let at: [i32; 2] = [x + c.left.to_i32(), y + c.top.to_i32()]
+    let size: [i32; 2] = [c.w.to_i32(), c.h.to_i32()]
+    let from: [i32; 2] = [0, 0]
+    let blend: [u8; 4] = [0, 0, 255, 1]
+    if Win.update_layered(a.hwnd, 0, at, size, a.dc, from, 0, blend, 2) == 0 {
+        let code = Win.last_error()
+        a.draw_failures += 1
+        if a.draw_failures == 50 { a.log("overlay update failed, error $code") }
+        return
+    }
+    a.draw_failures = 0
+    a.signature = s
+    a.shown = true
+    let state: i32 = 0
+    if Win.notification_state(mut state) == 0 && state == 3 {
+        a.balloon(5, "Das Spiel läuft im Vollbild und verdeckt den Counter. Stelle den Bildschirmmodus auf randloses Fenster.")
+    }
+    // topmost, without moving, sizing or activating
+    let _ = Win.place(a.hwnd, -1, 0, 0, 0, 0, 0x53)
+}
+
+/// The bosses of this character get the names the game uses now.
+priv fn App.refresh_names(mut a: App) needs { Win } {
+    a.renamed = a.tracker.character.clone()
+    let .Some(i) = a.tracker.data.find(a.renamed) else { return }
+    let keys = [b.id.clone() for b in a.tracker.data.books[i].bosses]
+    for k in keys {
+        let id = boss_number(k)
+        if id > 0 {
+            let name = a.reader.name_of(id.to_i32())
+            a.tracker.set_name(k, name)
+        }
+    }
+}
+
+priv fn App.write_logs(mut a: App) needs { Win, std.sys.Fs } {
+    let lines = std.mem.replace(mut a.reader.logs, [])
+    for l in std.mem.replace(mut a.tracker.logs, []) { lines.push(l.clone()) }
+    for l in lines { a.log(l) }
+}
+
+priv fn App.tick(mut a: App) needs { Win, std.sys.Fs } {
+    let t = Win.ticks()
+    if a.game != 0 && Win.wait(a.game, 0) == 0 { a.detach("game closed") }
+    if t >= a.next_process {
+        a.next_process = t + 5000
+        a.find_game()
+    }
+    let found = a.game != 0
+    if found && t >= a.next_scan && (!a.located || (!a.reader.settled() && t - a.locate_since < 180000)) {
+        let ready = a.reader.locate()
+        if ready && !a.located { a.log("located in ${Win.ticks() - t} ms: ${a.reader.report()}") }
+        a.located = ready
+        a.next_scan = Win.ticks() + (if ready { 30000 } else { 3000 })
+    }
+    a.look.in_game = false
+    if found && a.located {
+        let o = a.reader.poll()
+        if o.ok && !a.look.has_character {
+            // mod dlls may load late
+            if modules_of(a.pid).battleworld { a.prefix = "Battleworld, " }
+            a.look.has_character = true
+        }
+        if !o.save.is_empty() { o.save = "${a.prefix}${o.save}" }
+        if o.igt is .Some(g) { a.look.igt = g }
+        a.look.in_game = o.ok && !o.loading
+        let before = a.tracker.is_fighting()
+        a.tracker.step(o, wall())
+        if a.look.in_game && a.renamed != a.tracker.character { a.refresh_names() }
+        if !before && a.tracker.is_fighting() { a.look.book = false }
+    }
+
+    let front = Win.foreground()
+    let owner: u32 = 0
+    if found && front != 0 { let _ = Win.window_process(front, mut owner) }
+    a.focused = found && owner == a.pid
+    if a.focused { a.handle_keys(t) }
+    if t >= a.toast_until { a.look.message = "" }
+    a.write_logs()
+    a.persist(false)
+    let card = a.tracker.card()
+    a.write_obs(card, found && a.look.has_character)
+    let r: [i32; 4] = [0, 0, 0, 0]
+    let p: [i32; 2] = [0, 0]
+    if !a.focused || !a.located || Win.client_rect(front, mut r) == 0 || Win.to_screen(front, mut p) == 0 || r[2] < 300 || r[3] < 200 {
+        a.hide()
+        return
+    }
+    a.paint(p[0], p[1], r[2].to_u64(), r[3].to_u64(), card)
+}
+
+priv fn write_asset(path: str, from: u64, n: u32) needs { Win, std.sys.Fs } {
+    let b: Vec<u8> = Vec.filled(n.to_u64(), 0)
+    let _ = Win.copy_bytes(mut b, from, n.to_u64())
+    let old = std.sys.Fs.read(path) ?? []
+    if old != b { let _ = try std.sys.Fs.write_atomic(path, b) }
+}
+
+/// Counts until the user quits.
+priv fn work(dir: str, restarted: bool) -> u8 needs { Win, std.sys.Fs } {
+    let mutex = Win.create_mutex(0, 0, wide(NAME))
+    let got = Win.wait(mutex, if restarted { 8000 } else { 0 })
+    if got != 0 && got != 0x80 {
+        let other = Win.find_window(wide(NAME), 0)
+        if other != 0 && !restarted { let _ = Win.post(other, AGAIN, 1, 0) }
+        return 0
+    }
+    let _ = Win.dpi_aware(-4)
+    let first = !(std.sys.Fs.exists("$dir\\log.txt") ?? true)
+    let _ = try std.sys.Fs.make_dir_all("$dir\\obs")
+    let a = App { dir: dir.clone(), fonts: Fonts.load(), tracker: Tracker.new(Data {}) }
+    if (try std.sys.Fs.stat("$dir\\log.txt")) is .Ok(st) { a.log_size = st.len }
+    a.log(if restarted { "started $VERSION after a crash" } else { "started $VERSION" })
+    write_asset("$dir\\obs\\overlay.html", Win.overlay(), Win.overlay_size())
+    write_asset("$dir\\obs\\font.ttf", Win.font(), Win.font_size())
+
+    let inst = Win.module_handle(0)
+    let title = wide("Boss Counter")
+    // layered, click-through, topmost, no taskbar button, never active
+    let ex: u32 = 0x080800A8
+    let _ = Win.register_class(WndClass { proc: Win.wndproc(), instance: inst, name: Win.class_name() })
+    a.hwnd = Win.create_window(ex, wide(NAME), title, 0x80000000, 0, 0, 10, 10, 0, 0, inst, 0)
+    if a.hwnd == 0 { return 1 }
+    let taskbar = Win.register_message(wide("TaskbarCreated"))
+    a.tray_start(Win.load_icon(inst, 1))
+    if !a.open_results() {
+        a.log("results are locked by another program")
+        a.balloon(7, "Die Ergebnisdatei ist durch ein anderes Programm gesperrt. Es wurde nichts verändert. Starte den Counter später noch einmal.")
+        Win.sleep(8000)
+        a.tray_send(2, 0)
+        return 0
+    }
+    if first { a.balloon(6, "Läuft im Hintergrund. Starte Elden Ring wie gewohnt, gezählt wird automatisch.") }
+
+    let msg: [u64; 6] = [0, 0, 0, 0, 0, 0]
+    let next: u64 = 0
+    let running = true
+    while running {
+        let t = Win.ticks()
+        if t >= next {
+            a.tick()
+            next = t + (if a.game != 0 { 100 } else { 5000 })
+        }
+        let now = Win.ticks()
+        let rest = if next > now { next - now } else { 0 }
+        if a.focused { rest = std.num.min(rest, 15) }
+        let _ = Win.wait_message(0, 0, 0, rest.to_u32(), 0x4FF)
+        a.poll_keys()
+        while Win.peek(mut msg, 0, 0, 0, 1) != 0 {
+            let m = (msg[1] & 0xFFFF_FFFF).to_u32()
+            if m == MENU {
+                if a.menu() { running = false }
+            } else if m == QUIT {
+                running = false
+            } else if m == SAVE {
+                a.persist(true)
+            } else if m == AGAIN {
+                a.balloon(0, if a.game != 0 { "Läuft schon und zählt mit." } else { "Läuft schon und wartet auf Elden Ring." })
+            } else if m == TASKBAR {
+                if msg[2] == taskbar.to_u64() { a.tray_send(0, 7) }
+            } else {
+                let _ = Win.dispatch(msg)
+            }
+        }
+    }
+    a.persist(true)
+    a.tray_send(2, 0)
+    a.log("exit")
+    0
+}
+
+/// Waits for the real program without using any CPU and starts it again if it crashes.
+priv fn supervise() -> u8 needs { Win } {
+    let path = own_path()
+    let restarted = false
+    let crashes: u64 = 0
+    loop {
+        let started = Win.ticks()
+        let cmd = wide("\"$path\" -worker${if restarted { " -restart" } else { "" }}")
+        let si: Vec<u8> = Vec.filled(104, 0)
+        si.put_u32_le(0, 104)
+        let pi: Vec<u8> = Vec.filled(24, 0)
+        if Win.create_process(0, mut cmd, 0, 0, 0, 0, 0, 0, si, mut pi) == 0 { return 1 }
+        let h = std.bytes.load_u64_le(pi, 0)
+        let _ = Win.close(std.bytes.load_u64_le(pi, 8))
+        let _ = Win.wait(h, std.u32.MAX)
+        let code: u32 = 0
+        let _ = Win.exit_code(h, mut code)
+        let _ = Win.close(h)
+        // 101: the program stopped itself, 0xC...: Windows stopped it
+        if code != 101 && code < 0xC000_0000 { return 0 }
+        if Win.ticks() - started > 600000 { crashes = 0 }
+        crashes += 1
+        if crashes > 5 { return 1 }
+        restarted = true
+        Win.sleep(1000)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    provide { Win } {
+        if !args.contains("-worker") { return supervise() }
+        let base = std.sys.Env.var("APPDATA") ?? ""
+        if base.is_empty() { return 1 }
+        work("$base\\$NAME", args.contains("-restart"))
+    }
+}

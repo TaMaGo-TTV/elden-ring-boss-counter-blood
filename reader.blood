@@ -1,0 +1,657 @@
+// Copyright (c) 2026 kolozmieczem
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Modified 2027: ported from C++ (src/game_reader.hpp) to Blood. All code patterns are searched in
+// one pass.
+
+/// Reads game state (1.17.2). The game keeps running while we read, so nothing here can be trusted
+/// without a check.
+namespace erbc
+
+// After a game update check these first.
+const BOSS_BARS: u64 = 0x5BF0 // CSFeMan
+const PLAYER: u64 = 0x1E508 // WorldChrMan
+const CHR_SETS: u64 = 0x1DED8 // WorldChrMan
+const SCREEN: u64 = 0x730 // CSMenuMan
+
+@derive(Copy)
+priv struct Section {
+    priv at: u64
+    priv size: u64
+    priv code: bool
+    priv write: bool
+}
+
+@derive(Copy)
+priv struct SeenBoss {
+    priv fmg: i32
+    priv sel: u32
+    priv block: u32
+    priv age: i64
+}
+
+priv struct BarTrack {
+    priv id: u64
+    priv place: str
+    priv hp: i32 = -1
+    priv misses: i64 = 0
+    priv counts: bool = false
+}
+
+priv struct Found {
+    priv at: u64
+    priv hits: u64
+}
+
+@derive(Copy)
+priv struct Health {
+    priv hp: i32
+    priv max: i32
+}
+
+pub struct Reader {
+    priv handle: u64 = 0
+    priv base: u64 = 0
+    priv game_data: u64 = 0
+    priv fe_man: u64 = 0
+    priv world: u64 = 0
+    priv menu: u64 = 0
+    priv messages: u64 = 0
+    priv sections: Vec<Section> = []
+    priv scanned: bool = false
+    priv world_sure: bool = false
+    priv menu_sure: bool = false
+    priv vtables: Vec<(u64, u64)> = []
+    priv place: str = ""
+    priv names: Map<i32, str> = []
+    priv seen: Vec<SeenBoss> = []
+    priv tracks: Vec<BarTrack> = []
+    priv can_resolve: bool = false
+    priv last_state: str = ""
+    priv screen: i64 = 0
+    pub logs: Vec<str> = []
+}
+
+pub fn Reader.new(handle: u64, base: u64) -> Reader { Reader { handle, base } }
+
+pub fn Reader.ready(r: Reader) -> bool { r.game_data != 0 && r.fe_man != 0 }
+
+/// Every address is confirmed, there is no need to search again.
+pub fn Reader.settled(r: Reader) -> bool { r.ready() && r.world_sure && r.menu_sure }
+
+priv fn hex(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let o = ""
+    let shift: u64 = 64
+    while shift > 0 {
+        shift -= 4
+        let d = (n >> shift) & 15
+        if d != 0 || !o.is_empty() || shift == 0 { o.push(digits[d..d + 1]) }
+    }
+    o
+}
+
+pub fn Reader.report(r: Reader) -> str {
+    "GameDataMan ${hex(r.game_data)}, CSFeMan ${hex(r.fe_man)}, WorldChrMan ${hex(r.world)}, CSMenuMan ${hex(r.menu)}, MsgRepository ${hex(r.messages)}"
+}
+
+// plain reads
+
+priv fn Reader.fill(r: Reader, addr: u64, mut buf: [u8]) -> bool needs { Win } {
+    addr != 0 && Win.read_memory(r.handle, addr, mut buf, buf.len(), 0) != 0
+}
+
+priv fn Reader.u32_at(r: Reader, addr: u64) -> Option<u32> needs { Win } {
+    let b: [u8; 4] = [0, 0, 0, 0]
+    if r.fill(addr, mut b) { .Some(std.bytes.load_u32_le(b, 0)) } else { .None }
+}
+
+priv fn Reader.i32_at(r: Reader, addr: u64) -> Option<i32> needs { Win } {
+    if r.u32_at(addr) is .Some(v) { .Some(v.to_i32()) } else { .None }
+}
+
+priv fn Reader.u64_at(r: Reader, addr: u64) -> Option<u64> needs { Win } {
+    let b: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    if r.fill(addr, mut b) { .Some(std.bytes.load_u64_le(b, 0)) } else { .None }
+}
+
+priv fn is_pointer(p: u64) -> bool { p >= 0x10000 && p < 0x7FFF_FFFF_0000 && (p & 7) == 0 }
+
+/// The pointer stored at `addr`, 0 when it cannot be one.
+priv fn Reader.ptr(r: Reader, addr: u64) -> u64 needs { Win } {
+    let p = r.u64_at(addr) ?? 0
+    if is_pointer(p) { p } else { 0 }
+}
+
+// finding the addresses
+
+priv fn Reader.read_headers(mut r: Reader) -> bool needs { Win } {
+    let h: Vec<u8> = Vec.filled(0x1000, 0)
+    if !r.fill(r.base, mut h) || h[0] != 'M' || h[1] != 'Z' { return false }
+    let pe = std.bytes.load_u32_le(h, 0x3C).to_u64()
+    if pe > 0x800 || std.bytes.load_u32_le(h, pe) != 0x4550 { return false }
+    let n = std.bytes.load_u16_le(h, pe + 6).to_u64()
+    let optional = std.bytes.load_u16_le(h, pe + 20).to_u64()
+    for i in 0..n {
+        let s = pe + 24 + optional + 40 * i
+        if s + 40 > h.len() { break }
+        let size = std.bytes.load_u32_le(h, s + 8).to_u64()
+        let at = std.bytes.load_u32_le(h, s + 12).to_u64()
+        let flags = std.bytes.load_u32_le(h, s + 36)
+        if size > 0 && size < 0x2000_0000 {
+            r.sections.push(Section { at: r.base + at, size, code: (flags & 0x2000_0000) != 0, write: (flags & 0x8000_0000) != 0 })
+        }
+    }
+    !r.sections.is_empty()
+}
+
+const CHUNK: u64 = 0x100000
+
+/// Part of a section plus a few bytes of the next part. Pages that cannot be read stay zero.
+priv fn Reader.load(r: Reader, s: Section, from: u64, extra: u64, mut buf: Vec<u8>) needs { Win } {
+    let n = std.num.min(CHUNK + extra, s.size - from)
+    buf.resize_u8(n, 0)
+    if Win.read_memory(r.handle, s.at + from, mut buf, n, 0) != 0 { return }
+    let page: Vec<u8> = []
+    let at: u64 = 0
+    while at < n {
+        let len = std.num.min(4096, n - at)
+        page.resize_u8(len, 0)
+        if Win.read_memory(r.handle, s.at + from + at, mut page, len, 0) == 0 {
+            for i in 0..len { page[i] = 0 }
+        }
+        buf.copy_from_slice(at, page, 0, len)
+        at += len
+    }
+}
+
+// What follows "48 8B ?? <rel32>".
+const AFTER_GAME_DATA: [u8; 11] = b"\x48\x85\xC0\x74\x05\x48\x8B\x40\x58\xC3\xC3"
+const AFTER_GAME_DATA_2: [u8; 17] = b"\x48\x8D\x4D\xC0\x41\xB8\x10\x00\x00\x00\x48\x8B\x10\x48\x83\xC2\x1C"
+const AFTER_WORLD: [u8; 8] = b"\x48\x85\xC0\x74\x0F\x48\x39\x88"
+const AFTER_MESSAGES: [u8; 8] = b"\x44\x0F\xB6\x30\x48\x85\xFF\x75"
+const AFTER_MENU: [u8; 16] = b"\x48\x8B\x53\x08\x48\x8B\x92\xD8\x00\x00\x00\x48\x83\xC4\x20\x5B"
+
+priv fn has_at(b: [u8], at: u64, want: [u8], n: u64) -> bool {
+    if at + n > b.len() { return false }
+    for i in 0..n {
+        if b[at + i] != want[i] { return false }
+    }
+    true
+}
+
+/// Votes for an address. The one with the most votes wins, the lowest on a tie.
+priv fn vote(mut list: Vec<Found>, at: u64) {
+    for i in 0..list.len() {
+        if list[i].at == at {
+            list[i].hits += 1
+            return
+        }
+    }
+    list.push(Found { at, hits: 1 })
+}
+
+priv fn winner(list: Vec<Found>) -> u64 {
+    let best: u64 = 0
+    let hits: u64 = 0
+    for f in list {
+        if f.hits > hits || (f.hits == hits && f.at < best) {
+            best = f.at
+            hits = f.hits
+        }
+    }
+    best
+}
+
+priv fn Reader.scan_code(mut r: Reader) needs { Win } {
+    let data: Vec<Found> = []
+    let data2: Vec<Found> = []
+    let world: Vec<Found> = []
+    let messages: Vec<Found> = []
+    let menu: Vec<Found> = []
+    let b: Vec<u8> = []
+    for k in 0..r.sections.len() {
+        let s = r.sections[k]
+        if !s.code { continue }
+        let from: u64 = 0
+        while from < s.size {
+            r.load(s, from, 32, mut b)
+            let v: [u8] = b
+            let end = std.num.min(CHUNK, if v.len() > 7 { v.len() - 7 } else { 0 })
+            for i in 0..end {
+                if v[i] != 0x48 || v[i + 1] != 0x8B { continue }
+                let op = v[i + 2]
+                let which: u64 = 0
+                if op == 0x05 {
+                    if has_at(v, i + 7, AFTER_GAME_DATA, 11) {
+                        which = 1
+                    } else if has_at(v, i + 7, AFTER_GAME_DATA_2, 17) {
+                        which = 2
+                    } else if has_at(v, i + 7, AFTER_WORLD, 8) {
+                        which = 3
+                    }
+                } else if op == 0x3D {
+                    if has_at(v, i + 7, AFTER_MESSAGES, 8) { which = 4 }
+                } else if op == 0x0D {
+                    if has_at(v, i + 7, AFTER_MENU, 16) { which = 5 }
+                }
+                if which == 0 { continue }
+                let rel: i64 = std.bytes.load_u32_le(v, i + 3).to_i32().to_i64()
+                let target = ((s.at + from + i + 7).to_i64() + rel).to_u64()
+                let inside = false
+                for q in r.sections {
+                    if !q.code && target >= q.at && target < q.at + q.size { inside = true }
+                }
+                if !inside { continue }
+                match which {
+                    1 => vote(mut data, target)
+                    2 => vote(mut data2, target)
+                    3 => vote(mut world, target)
+                    4 => vote(mut messages, target)
+                    _ => vote(mut menu, target)
+                }
+            }
+            from += CHUNK
+        }
+    }
+    r.game_data = winner(data)
+    if r.game_data == 0 { r.game_data = winner(data2) }
+    r.world = winner(world)
+    r.messages = winner(messages)
+    r.menu = winner(menu)
+}
+
+const CLASSES: [str; 4] = [".?AVCSFeManImp@CS@@", ".?AVWorldChrManImp@CS@@", ".?AVCSMenuManImp@CS@@", ".?AVGameDataMan@CS@@"]
+
+/// Finds the virtual tables of the four classes by their run-time type names.
+priv fn Reader.find_vtables(mut r: Reader) needs { Win } {
+    let types: Vec<(u32, u64)> = []
+    let locators: Vec<(u64, u64)> = []
+    let b: Vec<u8> = []
+    for pass in 0..3u64 {
+        for k in 0..r.sections.len() {
+            let s = r.sections[k]
+            if s.code { continue }
+            let from: u64 = 0
+            while from < s.size {
+                r.load(s, from, 64, mut b)
+                let v: [u8] = b
+                let at = s.at + from
+                let i: u64 = 0
+                if pass == 0 {
+                    while i < CHUNK && i + 32 < v.len() {
+                        if v[i] == '.' && v[i + 1] == '?' && v[i + 2] == 'A' {
+                            for c in 0..4u64 {
+                                let n = CLASSES[c].len()
+                                if has_at(v, i, CLASSES[c], n) && v[i + n] == 0 && at + i >= r.base + 16 {
+                                    types.push(((at + i - 16 - r.base).to_u32(), c))
+                                }
+                            }
+                        }
+                        i += 1
+                    }
+                } else if pass == 1 {
+                    while i < CHUNK && i + 24 <= v.len() {
+                        if v[i] == 1 && std.bytes.load_u64_le(v, i) == 1 && std.bytes.load_u32_le(v, i + 20).to_u64() == at + i - r.base {
+                            let t = std.bytes.load_u32_le(v, i + 12)
+                            for x in types {
+                                if x.0 == t { locators.push((at + i, x.1)) }
+                            }
+                        }
+                        i += 4
+                    }
+                } else {
+                    while i < CHUNK && i + 8 <= v.len() {
+                        let q = std.bytes.load_u64_le(v, i)
+                        if q >= r.base && q - r.base < 0x2000_0000 {
+                            for x in locators {
+                                if x.0 == q { r.vtables.push((at + i + 8, x.1)) }
+                            }
+                        }
+                        i += 8
+                    }
+                }
+                from += CHUNK
+            }
+        }
+        if (pass == 0 && types.is_empty()) || (pass == 1 && locators.is_empty()) { return }
+    }
+}
+
+priv fn Reader.class_of(r: Reader, vtable: u64) -> Option<u64> {
+    for v in r.vtables {
+        if v.0 == vtable { return .Some(v.1) }
+    }
+    .None
+}
+
+/// Looks for pointers to the objects themselves, works once they exist.
+priv fn Reader.scan_objects(mut r: Reader) needs { Win } {
+    if r.vtables.is_empty() { r.find_vtables() }
+    if r.vtables.is_empty() { return }
+    if !r.world_sure && r.world != 0 {
+        if r.class_of(r.u64_at(r.ptr(r.world)) ?? 0) is .Some(c) { r.world_sure = c == 1 }
+    }
+    if !r.menu_sure && r.menu != 0 {
+        if r.class_of(r.u64_at(r.ptr(r.menu)) ?? 0) is .Some(c) { r.menu_sure = c == 2 }
+    }
+    let b: Vec<u8> = []
+    for k in 0..r.sections.len() {
+        let s = r.sections[k]
+        if s.code || !s.write { continue }
+        let from: u64 = 0
+        while from < s.size {
+            r.load(s, from, 0, mut b)
+            let i: u64 = 0
+            while i + 8 <= b.len() {
+                let q = std.bytes.load_u64_le(b, i)
+                let at = s.at + from + i
+                i += 8
+                if !is_pointer(q) || (q >= r.base && q - r.base < 0x1000_0000) { continue }
+                let .Some(c) = r.class_of(r.u64_at(q) ?? 0) else { continue }
+                if c == 0 && r.fe_man == 0 { r.fe_man = at }
+                if c == 1 && !r.world_sure {
+                    r.world = at
+                    r.world_sure = true
+                }
+                if c == 2 && !r.menu_sure {
+                    r.menu = at
+                    r.menu_sure = true
+                }
+                if c == 3 && r.game_data == 0 { r.game_data = at }
+                if r.settled() { return }
+            }
+            from += CHUNK
+        }
+    }
+}
+
+pub fn Reader.locate(mut r: Reader) -> bool needs { Win } {
+    if r.sections.is_empty() && !r.read_headers() { return false }
+    if !r.scanned {
+        r.scanned = true
+        r.scan_code()
+    }
+    if r.fe_man == 0 || !r.world_sure || !r.menu_sure { r.scan_objects() }
+    r.ready()
+}
+
+// reading the state
+
+priv fn valid_block(b: u32) -> bool {
+    let a = b >> 24
+    b != std.u32.MAX && a >= 10 && a < 100 && ((b >> 16) & 255) < 100
+}
+
+priv fn two(n: u32) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn home_of(block: u32) -> str {
+    if !valid_block(block) { return "" }
+    let a = block >> 24
+    if a >= 50 && a < 90 { "m$a" } else { "m${two(a)}_${two((block >> 16) & 255)}" }
+}
+
+priv fn area_of(block: u32) -> str { "m${two(block >> 24)}" }
+
+/// Overworld bosses repeat, so the map tile is part of the id.
+priv fn ident(fmg: i32, block: u32) -> str {
+    let a = block >> 24
+    if a == 60 || a == 61 { "$fmg@${hex8(block)}" } else { "$fmg" }
+}
+
+priv fn Reader.health(r: Reader, chr: u64) -> Option<Health> needs { Win } {
+    let d = r.ptr(r.ptr(chr + 0x190))
+    if d == 0 { return .None }
+    let b: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    if !r.fill(d + 0x138, mut b) { return .None }
+    let hp = std.bytes.load_u32_le(b, 0).to_i32()
+    let max = std.bytes.load_u32_le(b, 4).to_i32()
+    if max <= 0 || max >= 100000000 || hp < 0 || hp.to_i64() > max.to_i64() * 2 { return .None }
+    .Some(Health { hp, max })
+}
+
+priv fn Reader.chr_in(r: Reader, world: u64, k: u32, sel: u32, block: u32) -> u64 needs { Win } {
+    if k >= 196 { return 0 }
+    let set = r.ptr(world + CHR_SETS + 8 * k.to_u64())
+    if set == 0 { return 0 }
+    let idx = sel & 0xFFFFF
+    let capacity: u32 = r.u32_at(set + 0x10) ?? 0
+    if idx >= capacity || capacity > 100000 { return 0 }
+    let entries = r.ptr(set + 0x18)
+    if entries == 0 { return 0 }
+    let c = r.ptr(entries + 0x10 * idx.to_u64())
+    if c == 0 { return 0 }
+    let want = sel.to_u64() | (block.to_u64() << 32)
+    if r.u64_at(c + 8) is .Some(h) && h == want { c } else { 0 }
+}
+
+priv fn Reader.find_chr(r: Reader, sel: u32, block: u32) -> u64 needs { Win } {
+    let world = r.ptr(r.world)
+    if world == 0 { return 0 }
+    let c = r.chr_in(world, (sel >> 20) & 0xFF, sel, block)
+    if c != 0 { return c }
+    for k in 0..196u32 {
+        let d = r.chr_in(world, k, sel, block)
+        if d != 0 { return d }
+    }
+    0
+}
+
+priv fn Reader.text(r: Reader, f: u64, id: i32) -> str needs { Win } {
+    let n: i32 = r.i32_at(f + 0xC) ?? 0
+    if n <= 0 || n > 200000 { return "" }
+    let offsets = r.ptr(f + 0x18)
+    if offsets == 0 { return "" }
+    let lo: i64 = 0
+    let hi: i64 = n.to_i64() - 1
+    let g: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    while lo <= hi {
+        let mid = (lo + hi) / 2
+        if !r.fill(f + 0x28 + 16 * mid.to_u64(), mut g) { return "" }
+        let index = std.bytes.load_u32_le(g, 0).to_i32().to_i64()
+        let first = std.bytes.load_u32_le(g, 4).to_i32()
+        let last = std.bytes.load_u32_le(g, 8).to_i32()
+        if id < first {
+            hi = mid - 1
+        } else if id > last {
+            lo = mid + 1
+        } else {
+            if index < 0 { return "" }
+            let slot = (index + id.to_i64() - first.to_i64()).to_u64()
+            let o: u64 = r.u64_at(offsets + 8 * slot) ?? 0
+            if o == 0 || o > 0x1000_0000 { return "" }
+            let t: Vec<u8> = Vec.filled(254, 0)
+            if r.fill(f + o, mut t) { return narrow(t) }
+            // close to the end of the readable memory
+            let one: [u8; 2] = [0, 0]
+            let short: Vec<u8> = []
+            for i in 0..127u64 {
+                if !r.fill(f + o + 2 * i, mut one) { return "" }
+                if one[0] == 0 && one[1] == 0 { break }
+                short.push(one[0])
+                short.push(one[1])
+            }
+            return narrow(short)
+        }
+    }
+    ""
+}
+
+/// "Boss <id>" when the game has no text for it.
+pub fn Reader.name_of(mut r: Reader, id: i32) -> str needs { Win } {
+    if r.names.lookup(id) is .Some(n) { return n }
+    let table = r.ptr(r.ptr(r.ptr(r.messages) + 8))
+    if r.messages == 0 || table < 0x10000 { return "Boss $id" }
+    let w = ""
+    for i in [428u64, 328u64, 119u64, 18u64] {
+        let f = r.ptr(table + 8 * i)
+        if f != 0 { w = r.text(f, id) }
+        if !w.is_empty() { break }
+    }
+    if w.is_empty() || w.starts_with("?") || w == "[ERROR]" { return "Boss $id" }
+    if r.names.len() > 5000 { r.names.clear() }
+    r.names.insert(id, w.clone())
+    w
+}
+
+priv fn Reader.bars(mut r: Reader, mut o: Snapshot) needs { Win } {
+    let f = r.ptr(r.fe_man)
+    if f == 0 { return }
+    let b: Vec<u8> = Vec.filled(0x60, 0)
+    if !r.fill(f + BOSS_BARS, mut b) { return }
+    let here = if r.place.len() > 3 { r.place[0..3].clone() } else { r.place.clone() }
+    let present: Vec<u64> = []
+    for i in 0..3u64 {
+        if std.bytes.load_u32_le(b, i * 32).to_i32() > 0 { present.push(std.bytes.load_u64_le(b, i * 32 + 8)) }
+    }
+    r.tracks.retain { t => present.contains(t.id) }
+    for i in 0..3u64 {
+        let fmg = std.bytes.load_u32_le(b, i * 32).to_i32()
+        let sel = std.bytes.load_u32_le(b, i * 32 + 8)
+        let block = std.bytes.load_u32_le(b, i * 32 + 12)
+        if fmg <= 0 || sel == std.u32.MAX || sel == 0 { continue }
+        let id = ident(fmg, block)
+        let label = r.name_of(fmg)
+        let c = r.find_chr(sel, block)
+        let health: Option<Health> = if c != 0 { r.health(c) } else { .None }
+        let hp: Option<f64> = .None
+        if health is .Some(h) {
+            hp = .Some(std.num.min(1.0, h.hp.to_f64() / h.max.to_f64()))
+            r.can_resolve = true
+        }
+        if health.is_none() && label.starts_with("Boss ") { continue }
+        // the game can leave a bar behind after moving you elsewhere (Grafted Scion), ignore it until
+        // that boss takes damage
+        let own = here.is_empty() || area_of(block) == here
+        let key = sel.to_u64() | (block.to_u64() << 32)
+        let at = r.tracks.find_index({ t => t.id == key }) ?? r.tracks.len()
+        let fresh = at == r.tracks.len()
+        if fresh { r.tracks.push(BarTrack { id: key, place: here.clone() }) }
+        if fresh || r.tracks[at].place != here {
+            r.tracks[at].place = here.clone()
+            r.tracks[at].counts = own || (fresh && !r.can_resolve)
+            r.tracks[at].hp = -1
+        }
+        if health is .Some(h) {
+            r.tracks[at].misses = 0
+            if own || (r.tracks[at].hp >= 0 && h.hp < r.tracks[at].hp) { r.tracks[at].counts = true }
+            r.tracks[at].hp = h.hp
+        } else if r.can_resolve {
+            r.tracks[at].misses += 1
+            if r.tracks[at].misses > 15 { r.tracks[at].counts = false }
+        }
+        if !r.tracks[at].counts { continue }
+        if o.bars.find_index({ q => q.id == id }) is .Some(j) {
+            if hp is .Some(v) { o.bars[j].hp = .Some(std.num.max(o.bars[j].hp ?? 0.0, v)) }
+        } else {
+            o.bars.push(BossBar { id, label, hp, home: home_of(block) })
+        }
+        if r.seen.find_index({ w => w.sel == sel && w.block == block }) is .Some(j) {
+            r.seen[j].fmg = fmg
+            r.seen[j].age = 0
+        } else if r.seen.len() < 16 {
+            r.seen.push(SeenBoss { fmg, sel, block, age: 0 })
+        }
+    }
+    // the bar may vanish on the killing blow, so keep an eye on the character for 3 s
+    for i in 0..r.seen.len() {
+        let w = r.seen[i]
+        let id = ident(w.fmg, w.block)
+        if o.bars.find_index({ q => q.id == id }).is_none() {
+            let c = r.find_chr(w.sel, w.block)
+            let health: Option<Health> = if c != 0 { r.health(c) } else { .None }
+            if health is .Some(h) && h.hp == 0 {
+                let label = r.name_of(w.fmg)
+                o.bars.push(BossBar { id, label, hp: .Some(0.0), home: home_of(w.block) })
+            }
+        }
+        r.seen[i].age += 1
+    }
+    r.seen.retain { w => w.age <= 30 }
+}
+
+priv fn Reader.poll_raw(mut r: Reader) -> Snapshot needs { Win } {
+    let o = Snapshot {}
+    let g = r.ptr(r.game_data)
+    if g == 0 { return o }
+    let me = r.ptr(g + 8)
+    let world = r.ptr(r.world)
+    let player = if world != 0 { r.ptr(world + PLAYER) } else { 0 }
+    r.screen = -1
+    if r.menu != 0 {
+        let m = r.ptr(r.menu)
+        if m != 0 && r.i32_at(m + SCREEN) is .Some(s) && s >= 0 && s <= 0xFFFF { r.screen = s.to_i64() }
+    }
+    o.loading = r.screen == 1
+    let in_menu = r.screen >= 0 && (r.screen & 256) != 0
+    if r.u32_at(g + 0xA0) is .Some(t) && t > 0 { o.igt = .Some(t.to_i64()) }
+    if me == 0 { return o }
+    o.ok = if r.world != 0 { player != 0 } else { o.igt.is_some() && !in_menu }
+    if in_menu { o.ok = false }
+    if !o.ok || o.loading { r.seen.clear() }
+    if !o.ok {
+        if r.screen < 0 && r.world != 0 { o.loading = true }
+        return o
+    }
+    if r.u32_at(g + 0x94) is .Some(n) && n < 1000000 { o.deaths = .Some(n.to_i64()) }
+    if r.i32_at(g + 0x120) is .Some(n) && n >= 0 && n < 1000 { o.journey = n.to_i64() }
+    if r.u32_at(me + 0x70) is .Some(n) { o.runes = .Some(n.to_i64()) }
+    let name: Vec<u8> = Vec.filled(32, 0)
+    if r.fill(me + 0x9C, mut name) { o.save = narrow(name) }
+    let health: Option<Health> = if player != 0 { r.health(player) } else { .None }
+    if health is .Some(h) {
+        o.hp = .Some(h.hp.to_f64() / h.max.to_f64())
+    } else if r.i32_at(me + 0x10) is .Some(hp) && r.i32_at(me + 0x14) is .Some(max) {
+        if max > 0 && hp >= 0 && hp.to_i64() <= max.to_i64() * 4 { o.hp = .Some(hp.to_f64() / max.to_f64()) }
+    }
+    let block: u32 = std.u32.MAX
+    if player != 0 {
+        block = r.u32_at(player + 0x6D0) ?? std.u32.MAX
+        if !valid_block(block) { block = r.u32_at(player + 0x30) ?? std.u32.MAX }
+        if !valid_block(block) { block = std.u32.MAX }
+    }
+    if block != std.u32.MAX { r.place = home_of(block) }
+    o.place = r.place.clone()
+    let p: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if player != 0 && block != std.u32.MAX && r.fill(player + 0x6D4, mut p) {
+        let x = std.f32.from_bits(std.bytes.load_u32_le(p, 0)).to_f64()
+        let z = std.f32.from_bits(std.bytes.load_u32_le(p, 8)).to_f64()
+        if std.f64.is_finite(x + z) && x.abs() + z.abs() < 20000.0 {
+            let map = block >> 24
+            if map == 60 || map == 61 { // overworld tiles are 256 m wide
+                x += 256.0 * ((block >> 16) & 255).to_f64()
+                z += 256.0 * ((block >> 8) & 255).to_f64()
+            }
+            o.pos = .Some(Position { x, z })
+        }
+    }
+    r.bars(mut o)
+    o
+}
+
+pub fn Reader.poll(mut r: Reader) -> Snapshot needs { Win } {
+    let o = r.poll_raw()
+    let hp = "?"
+    if o.hp is .Some(v) { hp = if v <= 0.0 { "0" } else if v < 0.01 { "low" } else { "ok" } }
+    let s = "screen ${r.screen}${if o.ok { "" } else { " no character" }} ${o.place}, hp $hp, deaths ${o.deaths ?? -1}"
+    for p in o.bars {
+        s.push(", bar ${p.id}")
+        if p.hp is .Some(v) {
+            if v <= 0.0 { s.push(" zero") }
+        } else {
+            s.push(" ?")
+        }
+    }
+    r.tracks.sort_by { a, b => a.id.cmp(b.id) }
+    for t in r.tracks {
+        if !t.counts { s.push(", stale bar from ${area_of((t.id >> 32).to_u32())}") }
+    }
+    if s != r.last_state {
+        r.logs.push("state: $s")
+        r.last_state = s
+    }
+    o
+}

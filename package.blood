@@ -1,0 +1,21 @@
+/// Automatic boss, time and death counter for Elden Ring.
+Package {
+    name: "erbc"
+    version: "2.0.0"
+    entry: "erbc.main"
+    windows: Windows {
+        icon: "res/icon.ico"
+        product: "Elden Ring Boss Counter"
+        description: "Boss Counter for Elden Ring (Blood)"
+        copyright: "Copyright (c) 2026 kolozmieczem, MPL-2.0"
+    }
+    ffi: Ffi {
+        symbols: ["*"]
+        windows: Link {
+            c_sources: ["assets.c"]
+            c_flags: ["-std=c23"]
+            libs: ["user32", "gdi32", "gdiplus", "shell32", "advapi32", "version"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    }
+}

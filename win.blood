@@ -1,0 +1,174 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+/// The Windows functions the counter uses. The game process is only ever opened for reading.
+namespace erbc
+
+@derive(Copy)
+@repr(C)
+pub struct WndClass {
+    pub style: u32 = 0
+    pub pad: u32 = 0
+    pub proc: std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+    pub extra: u64 = 0
+    pub instance: u64
+    pub icon: u64 = 0
+    pub cursor: u64 = 0
+    pub brush: u64 = 0
+    pub menu: u64 = 0
+    pub name: u64
+}
+
+pub extern service Win {
+    // processes
+    fn snapshot(flags: u32, pid: u32) -> u64 = "CreateToolhelp32Snapshot";
+    fn process_first(h: u64, @ptr mut e: [u8]) -> i32 = "Process32FirstW";
+    fn process_next(h: u64, @ptr mut e: [u8]) -> i32 = "Process32NextW";
+    fn module_first(h: u64, @ptr mut e: [u8]) -> i32 = "Module32FirstW";
+    fn module_next(h: u64, @ptr mut e: [u8]) -> i32 = "Module32NextW";
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
+    fn read_memory(h: u64, addr: u64, @ptr mut buf: [u8], n: u64, got: u64) -> i32 = "ReadProcessMemory";
+    fn close(h: u64) -> i32 = "CloseHandle";
+    fn wait(h: u64, ms: u32) -> u32 = "WaitForSingleObject";
+    fn create_process(app: u64, @ptr mut cmd: [u16], pa: u64, ta: u64, inherit: i32, flags: u32, env: u64, dir: u64, @ptr startup: [u8], @ptr mut info: [u8]) -> i32 = "CreateProcessW";
+    fn exit_code(h: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
+    fn module_path(h: u64, @ptr mut buf: [u16], n: u32) -> u32 = "GetModuleFileNameW";
+    fn module_handle(name: u64) -> u64 = "GetModuleHandleW";
+    fn create_mutex(attr: u64, owner: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
+    fn last_error() -> u32 = "GetLastError";
+    fn version_size(@ptr path: [u16], mut zero: u32) -> u32 = "GetFileVersionInfoSizeW";
+    fn version_info(@ptr path: [u16], zero: u32, n: u32, @ptr mut buf: [u8]) -> i32 = "GetFileVersionInfoW";
+
+    // time and files
+    fn sleep(ms: u32) = "Sleep";
+    fn ticks() -> u64 = "GetTickCount64";
+    fn system_time(mut t: u64) = "GetSystemTimeAsFileTime";
+    fn local_time(@ptr mut t: [u16]) = "GetLocalTime";
+    fn create_file(@ptr path: [u16], access: u32, share: u32, attr: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn set_attributes(@ptr path: [u16], attr: u32) -> i32 = "SetFileAttributesW";
+    fn write_file(h: u64, @ptr data: [u8], n: u32, mut done: u32, overlapped: u64) -> i32 = "WriteFile";
+    fn shell_open(h: u64, @ptr verb: [u16], @ptr path: [u16], args: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW";
+
+    // autostart, only touched from the menu
+    fn reg_get(root: u64, @ptr key: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut buf: [u16], mut n: u32) -> i32 = "RegGetValueW";
+    fn reg_set(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], n: u32) -> i32 = "RegSetKeyValueW";
+    fn reg_delete(root: u64, @ptr key: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW";
+
+    // windows
+    @c_symbol("erbc_wndproc")
+    fn wndproc() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+    fn dpi_aware(ctx: i64) -> i32 = "SetProcessDpiAwarenessContext";
+    fn register_class(c: WndClass) -> u16 = "RegisterClassW";
+    fn register_message(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW";
+    fn create_window(ex: u32, @ptr cls: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, inst: u64, param: u64) -> u64 = "CreateWindowExW";
+    fn find_window(@ptr cls: [u16], title: u64) -> u64 = "FindWindowW";
+    fn default_proc(h: u64, m: u32, w: u64, l: i64) -> i64 = "DefWindowProcW";
+    fn post(h: u64, m: u32, w: u64, l: i64) -> i32 = "PostMessageW";
+    fn wait_message(n: u32, handles: u64, all: i32, ms: u32, mask: u32) -> u32 = "MsgWaitForMultipleObjects";
+    fn peek(@ptr mut msg: [u64], h: u64, lo: u32, hi: u32, remove: u32) -> i32 = "PeekMessageW";
+    fn dispatch(@ptr msg: [u64]) -> i64 = "DispatchMessageW";
+    fn show(h: u64, how: i32) -> i32 = "ShowWindow";
+    fn visible(h: u64) -> i32 = "IsWindowVisible";
+    fn place(h: u64, after: i64, x: i32, y: i32, w: i32, ht: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn foreground() -> u64 = "GetForegroundWindow";
+    fn set_foreground(h: u64) -> i32 = "SetForegroundWindow";
+    fn window_process(h: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId";
+    fn client_rect(h: u64, @ptr mut r: [i32]) -> i32 = "GetClientRect";
+    fn to_screen(h: u64, @ptr mut p: [i32]) -> i32 = "ClientToScreen";
+    fn key_state(k: i32) -> i16 = "GetAsyncKeyState";
+    fn cursor(@ptr mut p: [i32]) -> i32 = "GetCursorPos";
+    fn load_icon(inst: u64, id: u64) -> u64 = "LoadIconW";
+    fn tray(what: u32, @ptr data: [u8]) -> i32 = "Shell_NotifyIconW";
+    fn create_menu() -> u64 = "CreatePopupMenu";
+    fn add_item(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
+    fn track_menu(menu: u64, flags: u32, x: i32, y: i32, zero: i32, h: u64, rect: u64) -> i32 = "TrackPopupMenu";
+    fn destroy_menu(menu: u64) -> i32 = "DestroyMenu";
+    fn notification_state(mut s: i32) -> i32 = "SHQueryUserNotificationState";
+
+    // drawing
+    fn create_dc(h: u64) -> u64 = "CreateCompatibleDC";
+    fn create_dib(dc: u64, @ptr info: [u32], usage: u32, mut bits: u64, sec: u64, off: u32) -> u64 = "CreateDIBSection";
+    fn select(dc: u64, o: u64) -> u64 = "SelectObject";
+    fn delete_object(o: u64) -> i32 = "DeleteObject";
+    fn copy_pixels(dst: u64, @ptr src: [u32], n: u64) = "RtlMoveMemory";
+    fn update_layered(h: u64, dst: u64, @ptr at: [i32], @ptr size: [i32], dc: u64, @ptr from: [i32], key: u32, @ptr blend: [u8], flags: u32) -> i32 = "UpdateLayeredWindow";
+    fn font() -> u64 = "erbc_font";
+    fn font_size() -> u32 = "erbc_font_size";
+    fn class_name() -> u64 = "erbc_class_name";
+    fn overlay() -> u64 = "erbc_overlay";
+    fn overlay_size() -> u32 = "erbc_overlay_size";
+    fn copy_bytes(@ptr mut dst: [u8], src: u64, n: u64) -> u64 = "memcpy";
+    fn gp_start(mut token: u64, @ptr input: [u64], out: u64) -> i32 = "GdiplusStartup";
+    fn gp_bitmap(w: i32, h: i32, stride: i32, format: i32, bits: u64, mut bmp: u64) -> i32 = "GdipCreateBitmapFromScan0";
+    fn gp_free_image(bmp: u64) -> i32 = "GdipDisposeImage";
+    fn gp_graphics(img: u64, mut g: u64) -> i32 = "GdipGetImageGraphicsContext";
+    fn gp_free_graphics(g: u64) -> i32 = "GdipDeleteGraphics";
+    fn gp_flush(g: u64, how: i32) -> i32 = "GdipFlush";
+    fn gp_smooth(g: u64, mode: i32) -> i32 = "GdipSetSmoothingMode";
+    fn gp_hint(g: u64, mode: i32) -> i32 = "GdipSetTextRenderingHint";
+    fn gp_fonts(mut c: u64) -> i32 = "GdipNewPrivateFontCollection";
+    fn gp_add_font(c: u64, mem: u64, n: i32) -> i32 = "GdipPrivateAddMemoryFont";
+    fn gp_families(c: u64, n: i32, @ptr mut f: [u64], mut found: i32) -> i32 = "GdipGetFontCollectionFamilyList";
+    fn gp_family(@ptr name: [u16], c: u64, mut f: u64) -> i32 = "GdipCreateFontFamilyFromName";
+    fn gp_font(family: u64, size: f32, style: i32, unit: i32, mut f: u64) -> i32 = "GdipCreateFont";
+    fn gp_free_font(f: u64) -> i32 = "GdipDeleteFont";
+    fn gp_typographic(mut f: u64) -> i32 = "GdipStringFormatGetGenericTypographic";
+    fn gp_clone_format(f: u64, mut out: u64) -> i32 = "GdipCloneStringFormat";
+    fn gp_format_flags(f: u64, flags: i32) -> i32 = "GdipSetStringFormatFlags";
+    fn gp_measure(g: u64, @ptr s: [u16], n: i32, font: u64, @ptr area: [f32], fmt: u64, @ptr mut bounds: [f32], fitted: u64, lines: u64) -> i32 = "GdipMeasureString";
+    fn gp_brush(argb: u32, mut b: u64) -> i32 = "GdipCreateSolidFill";
+    fn gp_free_brush(b: u64) -> i32 = "GdipDeleteBrush";
+    fn gp_pen(argb: u32, width: f32, unit: i32, mut p: u64) -> i32 = "GdipCreatePen1";
+    fn gp_pen_join(p: u64, join: i32) -> i32 = "GdipSetPenLineJoin";
+    fn gp_free_pen(p: u64) -> i32 = "GdipDeletePen";
+    fn gp_path(mode: i32, mut p: u64) -> i32 = "GdipCreatePath";
+    fn gp_free_path(p: u64) -> i32 = "GdipDeletePath";
+    fn gp_string(p: u64, @ptr s: [u16], n: i32, family: u64, style: i32, em: f32, @ptr area: [f32], fmt: u64) -> i32 = "GdipAddPathString";
+    fn gp_draw(g: u64, pen: u64, path: u64) -> i32 = "GdipDrawPath";
+    fn gp_fill(g: u64, brush: u64, path: u64) -> i32 = "GdipFillPath";
+}
+
+/// UTF-16 with the closing zero Windows wants.
+pub fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity(s.len() + 1)
+    for c in s.chars() {
+        let u: u32 = c
+        if u < 0x10000 {
+            out.push(u.to_u16())
+        } else {
+            out.push((0xD800 + ((u - 0x10000) >> 10)).to_u16())
+            out.push((0xDC00 + ((u - 0x10000) & 1023)).to_u16())
+        }
+    }
+    out.push(0)
+    out
+}
+
+/// UTF-16 bytes up to the closing zero. Control characters become spaces, spaces at the ends go.
+pub fn narrow(b: [u8]) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        let u: u32 = std.bytes.load_u16_le(b, i).to_u32()
+        i += 2
+        if u == 0 { break }
+        if u >= 0xD800 && u < 0xE000 {
+            let low: u32 = if i + 1 < b.len() { std.bytes.load_u16_le(b, i).to_u32() } else { 0 }
+            if u < 0xDC00 && low >= 0xDC00 && low < 0xE000 {
+                i += 2
+                u = 0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00)
+            } else {
+                u = 0xFFFD
+            }
+        }
+        if u < 32 { u = 32 }
+        let _ = out.push_scalar(u)
+    }
+    let s = std.text.from_utf8_lossy(out)
+    let from: u64 = 0
+    let to = s.len()
+    while from < to && s.byte(from) == ' ' { from += 1 }
+    while to > from && s.byte(to - 1) == ' ' { to -= 1 }
+    s[from..to].clone()
+}

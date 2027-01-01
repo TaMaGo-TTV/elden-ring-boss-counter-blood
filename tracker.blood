@@ -1,0 +1,975 @@
+// Copyright (c) 2026 kolozmieczem
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Modified 2027: ported from C++ (src/tracker.hpp) to Blood.
+
+/// Fight tracking. No Windows or game code in here, it only gets snapshots.
+namespace erbc
+
+/// `home`: map the boss belongs to.
+pub struct BossBar {
+    pub id: str
+    pub label: str
+    pub hp: Option<f64> = .None
+    pub home: str = ""
+}
+
+@derive(Copy)
+pub struct Position {
+    pub x: f64
+    pub z: f64
+}
+
+pub struct Snapshot {
+    pub ok: bool = false
+    pub loading: bool = false
+    pub save: str = ""
+    /// "m14_00", the whole overworld is "m60".
+    pub place: str = ""
+    /// NG+
+    pub journey: i64 = 0
+    pub hp: Option<f64> = .None
+    pub deaths: Option<i64> = .None
+    pub runes: Option<i64> = .None
+    pub igt: Option<i64> = .None
+    /// Metres, comparable within one place.
+    pub pos: Option<Position> = .None
+    pub bars: Vec<BossBar> = []
+}
+
+@derive(Copy)
+pub struct PastWin {
+    pub time: i64
+    pub deaths: i64
+    pub when: i64
+}
+
+pub struct Entry {
+    pub id: str
+    pub label: str = ""
+    pub short: str = ""
+    pub time: i64 = 0
+    pub deaths: i64 = 0
+    pub beaten: bool = false
+    pub sure: bool = false
+    pub first_seen: i64 = 0
+    pub when: i64 = 0
+    pub earlier: Vec<PastWin> = []
+}
+
+pub struct Alias {
+    pub from: str
+    pub to: str
+}
+
+pub struct Book {
+    pub name: str
+    pub bosses: Vec<Entry> = []
+    pub alias: Vec<Alias> = []
+    pub deaths: i64 = 0
+    pub igt: i64 = 0
+    /// Deaths the game doesn't know about: manual edits, scripted defeats.
+    pub correction: i64 = 0
+}
+
+pub struct LastFight {
+    pub save: str = ""
+    pub key: str = ""
+    pub result: str = ""
+    pub when: i64 = 0
+}
+
+pub struct Data {
+    pub books: Vec<Book> = []
+    pub last: LastFight = LastFight {}
+    pub view_mode: i64 = 0
+}
+
+pub struct Card {
+    pub state: str
+    pub label: str
+    pub short: str
+    pub time: i64
+    pub attempt: i64
+    pub deaths: i64
+    pub wins: i64
+}
+
+pub fn short_name(n: str) -> str {
+    let p = n.find(", ") ?? 0
+    if p < 2 { n.clone() } else { n[0..p].clone() }
+}
+
+pub fn Data.find(d: Data, name: str) -> Option<u64> {
+    for i in 0..d.books.len() {
+        if d.books[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Index of the book, created when missing.
+pub fn Data.at(mut d: Data, name: str) -> u64 {
+    if d.find(name) is .Some(i) { return i }
+    d.books.push(Book { name: name.clone() })
+    d.books.len() - 1
+}
+
+pub fn Book.find(b: Book, id: str) -> Option<u64> {
+    for i in 0..b.bosses.len() {
+        if b.bosses[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Index of the boss, created when missing.
+pub fn Book.at(mut b: Book, id: str) -> u64 {
+    if b.find(id) is .Some(i) { return i }
+    b.bosses.push(Entry { id: id.clone() })
+    b.bosses.len() - 1
+}
+
+/// The boss an id belongs to, "" when unknown.
+priv fn Book.lookup(b: Book, id: str) -> str {
+    if b.find(id) is .Some(_) { return id.clone() }
+    for a in b.alias {
+        if a.from == id { return a.to.clone() }
+    }
+    ""
+}
+
+const MIN_FIGHT: i64 = 1200
+const LOST_BAR: i64 = 60000
+const SURE_WIN: i64 = 60000
+const AFTER_RUNES: i64 = 4000
+const PHASE_GAP: i64 = 90000
+const LEFT_ARENA: i64 = 8000
+const DEATH_HOLD: i64 = 250
+const LATE_DEATH: i64 = 10000
+const LATE_REWARD: i64 = 15000
+const MAX_STEP: i64 = 1000
+const SHOW_DEATH: i64 = 15000
+const IDLE_RUNBACK: i64 = 90000
+const SHOW_WIN: i64 = 14000
+const LOST_AGGRO: i64 = 10000
+const REMATCH_GAP: i64 = 25000
+const MIN_REWARD: i64 = 300
+
+priv struct Fight {
+    priv save: str = ""
+    priv pre: str = ""
+    priv here: str = ""
+    priv key: str = ""
+    priv result: str = ""
+    priv ids: Vec<str> = []
+    priv names: Vec<str> = []
+    priv ms: i64 = 0
+    priv at: i64 = 0
+    priv hp: f64 = 1.0
+    priv saw_loading: bool = false
+    priv runes: bool = false
+    priv sure: bool = false
+    priv gone_at: Option<i64> = .None
+    priv left_at: Option<i64> = .None
+    priv vanished_at: Option<i64> = .None
+}
+
+pub struct Tracker {
+    pub data: Data
+    pub dirty: bool = false
+    pub character: str = ""
+    /// Messages for the log file, the caller drains them.
+    pub logs: Vec<str> = []
+    priv game_deaths: Option<i64> = .None
+    priv owed_deaths: i64 = 0
+    priv extra_deaths: i64 = 0
+    priv extra_at: i64 = 0
+    priv fighting: bool = false
+    priv fight: Fight = Fight {}
+    priv has_prev: bool = false
+    priv prev: Fight = Fight {}
+    priv last_wall: Option<i64> = .None
+    priv igt: Option<i64> = .None
+    priv zero_since: Option<i64> = .None
+    priv missing_since: Option<i64> = .None
+    priv low_since: Option<i64> = .None
+    priv book_igt: Option<i64> = .None
+    priv pre_now: str = ""
+    priv low_place: str = ""
+    priv name_now: str = ""
+    priv runes: Option<i64> = .None
+    priv clock: i64 = 0
+    priv idle_for: i64 = 0
+    priv low_ticks: i64 = 0
+    priv zero_ticks: i64 = 0
+    priv ticks_without_bars: i64 = 0
+    priv last_hp: Map<str, f64> = []
+    priv won_on_restart: bool = false
+    priv dead: bool = false
+    /// No loading screen since we started.
+    priv same_session: bool = true
+    priv last_pos: Option<Position> = .None
+    priv death_pos: Option<Position> = .None
+    priv death_place: str = ""
+    priv pos_place: str = ""
+    priv respawned_away: Option<f64> = .None
+    priv closest: Option<f64> = .None
+    priv closer_at: Option<i64> = .None
+    priv last_away: f64 = 0.0
+    priv gave_up: bool = false
+}
+
+pub fn Tracker.new(move data: Data) -> Tracker {
+    let d = move data
+    let won = false
+    if d.view_mode < 0 || d.view_mode > 2 { d.view_mode = 0 }
+    for i in 0..d.books.len() {
+        let kept: Vec<Alias> = []
+        for a in d.books[i].alias {
+            if d.books[i].find(a.to) is .Some(_) { kept.push(a.clone()) }
+        }
+        d.books[i].alias = kept
+    }
+    let at = d.find(d.last.save)
+    let boss: Option<u64> = if at is .Some(i) { d.books[i].find(d.last.key) } else { .None }
+    if at is .Some(i) && boss is .Some(j) {
+        // closed while the bar was empty: treat as a win, a second phase will revert it
+        if d.last.result == "zero" {
+            d.books[i].bosses[j].beaten = true
+            d.books[i].bosses[j].when = d.last.when
+            d.last.result = "win"
+            won = true
+        }
+    } else {
+        d.last = LastFight {}
+    }
+    Tracker { data: d, won_on_restart: won }
+}
+
+priv fn Tracker.log(mut t: Tracker, move s: str) {
+    t.logs.push(s)
+}
+
+pub fn Tracker.total_deaths(t: Tracker) -> i64 {
+    if t.data.find(t.character) is .Some(i) {
+        let counted: i64 = if t.game_deaths is .Some(n) { n + t.owed_deaths } else { t.data.books[i].deaths }
+        return std.num.max(0, counted + t.data.books[i].correction)
+    }
+    t.game_deaths ?? 0
+}
+
+pub fn Tracker.is_fighting(t: Tracker) -> bool { t.fighting }
+
+priv fn Tracker.rec(mut t: Tracker, save: str, key: str) -> (u64, u64) {
+    let i = t.data.at(save)
+    let j = t.data.books[i].at(key)
+    (i, j)
+}
+
+/// Index pair of the entry the current or the previous fight belongs to.
+priv fn Tracker.rec_of(mut t: Tracker, current: bool) -> (u64, u64) {
+    let save = if current { t.fight.save.clone() } else { t.prev.save.clone() }
+    let key = if current { t.fight.key.clone() } else { t.prev.key.clone() }
+    t.rec(save, key)
+}
+
+priv fn Tracker.drop_prev(mut t: Tracker) {
+    t.has_prev = false
+    t.prev = Fight {}
+}
+
+pub fn Tracker.step(mut t: Tracker, o: Snapshot, now: i64) {
+    let dt: i64 = 0
+    if t.last_wall is .Some(last) {
+        dt = std.num.clamp(now - last, 0, MAX_STEP)
+        // in-game time stands still
+        let counted = false
+        if o.ok && o.igt is .Some(a) && t.igt is .Some(b) {
+            if b < 3599000000 {
+                counted = true
+                if a == b { t.idle_for += dt } else { t.idle_for = 0 }
+                if t.idle_for > 600 { dt = 0 }
+            }
+        }
+        if !counted { t.idle_for = 0 }
+    }
+    t.last_wall = .Some(now)
+    if o.igt is .Some(_) { t.igt = o.igt }
+    t.clock += dt
+    let at = t.clock
+    if !o.ok || o.loading {
+        t.on_missing(o, at, dt)
+        return
+    }
+    let name = if o.save.is_empty() { t.name_now.clone() } else { o.save.clone() }
+    let jumped = false
+    if o.igt is .Some(a) && t.book_igt is .Some(b) {
+        jumped = (a - b).abs() > 60000 && t.missing_since.is_some()
+    }
+    let z = t.character.clone()
+    if t.character.is_empty() || name != t.name_now || jumped {
+        z = if name.is_empty() { "?" } else { t.pick_book(name, o) }
+        t.name_now = name.clone()
+    }
+    let igt: i64 = o.igt ?? 0
+    if igt > 0 { t.book_igt = .Some(igt) }
+    if !t.character.is_empty() && z != t.character {
+        let result = if t.fighting && t.fight.hp == 0.0 { "win" } else { "left" }
+        t.finish(result, "character changed", false)
+        t.drop_prev()
+        t.zero_since = .None
+        t.dead = false
+        t.game_deaths = .None
+        t.owed_deaths = 0
+        t.extra_deaths = 0
+        t.runes = .None
+    }
+    t.character = z.clone()
+    if igt > 0 {
+        let i = t.data.at(z)
+        t.data.books[i].igt = igt
+    }
+    t.missing_since = .None
+    t.track_runback(o, at)
+    let pre = "${o.journey}|${o.place}|"
+    t.pre_now = pre.clone()
+    if t.fighting && t.fight.saw_loading { t.finish("win", "loading screen", true) }
+    if o.bars.is_empty() {
+        t.ticks_without_bars += 1
+        if t.ticks_without_bars > 30 { t.last_hp.clear() }
+    } else {
+        t.ticks_without_bars = 0
+    }
+    t.resume(o)
+    t.check_deaths(o, at)
+    let reward = false
+    if o.runes is .Some(r) {
+        if t.runes is .Some(before) && r - before >= MIN_REWARD && r - before < 500000000 { reward = true }
+        t.runes = .Some(r)
+    }
+
+    let bars: Vec<BossBar> = []
+    if t.zero_since.is_none() {
+        for p in o.bars {
+            if p.id.is_empty() { continue }
+            let id = if p.home.is_empty() { "$pre${p.id}" } else { "${o.journey}|${p.home}|${p.id}" }
+            let hp: Option<f64> = .None
+            if p.hp is .Some(v) && std.f64.is_finite(v) { hp = .Some(std.num.clamp(v, 0.0, 1.0)) }
+            if hp is .Some(v) {
+                t.last_hp.insert(id.clone(), v)
+            } else {
+                hp = t.last_hp.lookup(id)
+            }
+            let label = if p.label.is_empty() { p.id.clone() } else { p.label.clone() }
+            bars.push(BossBar { id, label, hp, home: p.home.clone() })
+        }
+    }
+    let alive = false
+    for p in bars {
+        if (p.hp ?? 1.0) > 0.0 { alive = true }
+    }
+
+    if alive {
+        t.step_alive(bars, pre, z, at, dt, now)
+    } else if t.fighting {
+        t.step_gone(bars, pre, reward, at)
+    } else if t.has_prev {
+        t.step_after(pre, reward, at, now)
+    }
+}
+
+/// At least one boss bar with health left is on screen.
+priv fn Tracker.step_alive(mut t: Tracker, bars: Vec<BossBar>, pre: str, z: str, at: i64, dt: i64, now: i64) {
+    if t.fighting && t.fight.gone_at.is_some() && !t.continues(t.fight, bars, pre, at) {
+        let result = if t.fight.hp == 0.0 { "win" } else { "left" }
+        t.finish(result, "another fight started", true)
+        t.drop_prev()
+    }
+    if !t.fighting && t.has_prev && t.prev.result != "death" && t.continues(t.prev, bars, pre, at) {
+        t.fight = std.mem.replace(mut t.prev, Fight {})
+        t.has_prev = false
+        t.fighting = true
+        let (i, j) = t.rec_of(true)
+        t.data.books[i].bosses[j].beaten = false
+        t.data.books[i].bosses[j].sure = false
+        t.data.books[i].bosses[j].when = 0
+        t.dirty = true
+        t.log("fight continues: ${t.data.books[i].bosses[j].label}")
+    }
+    if !t.fighting {
+        t.fighting = true
+        t.fight = Fight { save: z.clone(), pre: pre.clone() }
+    }
+    t.fight.gone_at = .None
+    t.fight.saw_loading = false
+    t.fight.runes = false
+    t.fight.hp = 0.0
+    t.fight.here = pre.clone()
+    for p in bars {
+        if !t.fight.ids.contains(p.id) {
+            t.fight.ids.push(p.id.clone())
+            if t.fight.key.is_empty() {
+                t.fight.names.push(p.label.clone())
+            } else {
+                t.log("next phase or partner: ${p.label}")
+                t.add_aliases()
+            }
+        }
+        t.fight.hp = std.num.max(t.fight.hp, p.hp ?? 1.0)
+    }
+    if !t.fight.key.is_empty() && t.data.last.result != "fight" {
+        t.remember("fight")
+        t.dirty = true
+    }
+    t.fight.ms += dt
+    if !t.fight.key.is_empty() {
+        let (i, j) = t.rec_of(true)
+        t.data.books[i].bosses[j].time += dt
+        t.data.last.when = now
+    }
+    if t.fight.key.is_empty() && t.fight.ms >= MIN_FIGHT { t.open_entry() }
+}
+
+/// In a fight, but every bar is empty or missing.
+priv fn Tracker.step_gone(mut t: Tracker, bars: Vec<BossBar>, pre: str, reward: bool, at: i64) {
+    if !bars.is_empty() { t.fight.hp = 0.0 }
+    if t.fight.gone_at.is_none() {
+        t.fight.gone_at = .Some(at)
+        if t.fight.hp <= 0.02 { t.fight.hp = 0.0 }
+    }
+    if t.fight.hp == 0.0 && !t.fight.key.is_empty() && t.data.last.result == "fight" {
+        t.remember("zero")
+        t.dirty = true
+    }
+    if reward && t.fight.hp == 0.0 { t.fight.runes = true }
+    let elapsed = at - (t.fight.gone_at ?? at)
+    if pre == t.fight.here {
+        t.fight.left_at = .None
+    } else if t.fight.left_at.is_none() {
+        t.fight.left_at = .Some(at)
+    }
+    let left_arena = false
+    if t.fight.left_at is .Some(since) { left_arena = at - since > LEFT_ARENA }
+    if t.fight.hp == 0.0 {
+        if left_arena {
+            t.finish("win", "left the arena", true)
+        } else if t.fight.runes && elapsed > AFTER_RUNES && bars.is_empty() {
+            t.finish("win", "runes awarded", false)
+        } else if elapsed > SURE_WIN {
+            t.finish("win", "boss did not return", false)
+        }
+    } else if left_arena || (t.fight.left_at.is_none() && elapsed > LOST_BAR) {
+        t.abandon("")
+    }
+}
+
+/// No fight, but the last one may still change.
+priv fn Tracker.step_after(mut t: Tracker, pre: str, reward: bool, at: i64, now: i64) {
+    if reward && t.prev.result == "death" && t.prev.hp <= 0.02 && at - t.prev.at < LATE_REWARD {
+        let (i, j) = t.rec_of(false)
+        t.data.books[i].bosses[j].beaten = true
+        t.data.books[i].bosses[j].sure = true
+        t.data.books[i].bosses[j].when = now
+        t.prev.sure = true
+        t.dirty = true
+        t.log("traded kills, win counted: ${t.data.books[i].bosses[j].label}")
+    }
+    if pre != t.prev.here || t.prev.saw_loading {
+        if t.prev.left_at.is_none() { t.prev.left_at = .Some(at) }
+        if t.prev.result == "win" && !t.prev.sure && at - (t.prev.left_at ?? at) > LEFT_ARENA {
+            t.prev.sure = true
+            let (i, j) = t.rec_of(false)
+            t.data.books[i].bosses[j].sure = true
+            t.dirty = true
+        }
+    }
+}
+
+priv fn make_card(e: Entry, state: str, attempt: i64) -> Card {
+    let now: i64 = if e.beaten { 1 } else { 0 }
+    Card {
+        state: state.clone(),
+        label: e.label.clone(),
+        short: e.short.clone(),
+        time: e.time,
+        attempt,
+        deaths: e.deaths,
+        wins: e.earlier.len().to_i64() + now,
+    }
+}
+
+/// Shown during a fight and after a death, for as long as you are on your way back.
+pub fn Tracker.card(t: Tracker) -> Option<Card> {
+    if t.fighting {
+        if t.fight.key.is_empty() { return .None }
+        let gone: i64 = if t.fight.gone_at is .Some(since) { t.clock - since } else { 0 }
+        if t.fight.hp > 0.0 && gone > LOST_AGGRO { return .None }
+        let .Some(i) = t.data.find(t.fight.save) else { return .None }
+        let .Some(j) = t.data.books[i].find(t.fight.key) else { return .None }
+        return .Some(make_card(t.data.books[i].bosses[j], if gone > 2500 { "transition" } else { "fight" }, t.fight.ms))
+    }
+    if !t.has_prev { return .None }
+    let .Some(i) = t.data.find(t.prev.save) else { return .None }
+    let .Some(j) = t.data.books[i].find(t.prev.key) else { return .None }
+    let elapsed = t.clock - t.prev.at
+    if t.data.books[i].bosses[j].beaten {
+        if elapsed < SHOW_WIN { return .Some(make_card(t.data.books[i].bosses[j], "win", 0)) }
+        return .None
+    }
+    if t.prev.result != "death" || t.gave_up || (!t.prev.saw_loading && elapsed > SHOW_DEATH) { return .None }
+    .Some(make_card(t.data.books[i].bosses[j], "death", 0))
+}
+
+/// The number the game knows a boss by, 0 when the key has none.
+pub fn boss_number(key: str) -> i64 {
+    let from: u64 = if key.contains("|") { (std.text.rfind(key, "|") ?? 0) + 1 } else { 0 }
+    let n: i64 = 0
+    for i in from..key.len() {
+        let c = key.byte(i)
+        if c < '0' || c > '9' || n > 200000000 { break }
+        n = n * 10 + (c - '0').to_i64()
+    }
+    n
+}
+
+/// A boss got its name from the game, which may run in another language than before.
+pub fn Tracker.set_name(mut t: Tracker, key: str, label: str) {
+    let .Some(i) = t.data.find(t.character) else { return }
+    let .Some(j) = t.data.books[i].find(key) else { return }
+    if label.is_empty() || label == t.data.books[i].bosses[j].label || label.starts_with("Boss ") { return }
+    if t.data.books[i].bosses[j].label.contains(" & ") { return }
+    t.data.books[i].bosses[j].short = short_name(label)
+    t.data.books[i].bosses[j].label = label.clone()
+    t.dirty = true
+}
+
+/// Edits from the book (F7).
+pub fn Tracker.adjust(mut t: Tracker, key: str, died: i64, toggle: bool) {
+    let .Some(i) = t.data.find(t.character) else { return }
+    let .Some(j) = t.data.books[i].find(key) else { return }
+    let before = t.data.books[i].bosses[j].deaths
+    let after = std.num.max(0, before + died)
+    t.data.books[i].bosses[j].deaths = after
+    t.data.books[i].correction += after - before
+    let what = if toggle { " result" } else { " deaths $after" }
+    t.log("manual edit: ${t.data.books[i].bosses[j].label}$what")
+    if toggle && !(t.fighting && t.fight.key == key) {
+        let won = !t.data.books[i].bosses[j].beaten
+        t.data.books[i].bosses[j].beaten = won
+        t.data.books[i].bosses[j].sure = won
+        t.data.books[i].bosses[j].when = if won { t.last_wall ?? 0 } else { 0 }
+        if t.has_prev && t.prev.key == key { t.drop_prev() }
+    }
+    t.dirty = true
+}
+
+/// Once you turn away from the boss the card is gone until it attacks again.
+priv fn Tracker.track_runback(mut t: Tracker, o: Snapshot, at: i64) {
+    if !t.has_prev || t.fighting || t.prev.result != "death" || !t.prev.saw_loading {
+        t.gave_up = false
+        t.respawned_away = .None
+        t.closest = .None
+        t.closer_at = .None
+        if o.pos is .Some(_) {
+            t.last_pos = o.pos
+            t.pos_place = o.place.clone()
+        }
+        return
+    }
+    if t.gave_up { return }
+    if t.closer_at.is_none() { t.closer_at = .Some(at) }
+    let why = ""
+    if o.pos is .Some(p) && t.death_pos is .Some(d) {
+        if o.place == t.death_place {
+            let away = std.f64.hypot(p.x - d.x, p.z - d.z)
+            // the first readings after a respawn can still be the old position
+            if t.respawned_away.is_none() || (away - t.last_away).abs() > 15.0 {
+                t.respawned_away = .Some(away)
+                t.closest = .Some(away)
+            }
+            t.last_away = away
+            if away < (t.closest ?? away) - 2.0 {
+                t.closest = .Some(away)
+                t.closer_at = .Some(at)
+            }
+            let best = t.closest ?? away
+            if away > best + std.num.max(25.0, (t.respawned_away ?? away) * 0.3) {
+                why = "walked away, ${away.to_i64()} m, closest was ${best.to_i64()} m"
+            }
+        }
+    }
+    if why.is_empty() && at - (t.closer_at ?? at) > IDLE_RUNBACK { why = "not going back" }
+    if why.is_empty() { return }
+    t.gave_up = true
+    t.log("card hidden: $why")
+}
+
+priv fn Tracker.remember(mut t: Tracker, result: str) {
+    let save = if t.fighting { t.fight.save.clone() } else { t.prev.save.clone() }
+    let key = if t.fighting { t.fight.key.clone() } else { t.prev.key.clone() }
+    t.data.last = LastFight { save, key, result: result.clone(), when: t.last_wall ?? 0 }
+}
+
+/// The map part of "0|m11_00|", without the block number.
+priv fn map_part(pre: str) -> str {
+    let p = pre.find("_") ?? pre.len()
+    pre[0..p].clone()
+}
+
+/// Does this bar belong to the previous fight? (next phase, bar flicker, boss came back)
+priv fn Tracker.continues(t: Tracker, w: Fight, bars: Vec<BossBar>, pre: str, at: i64) -> bool {
+    if w.save != t.character { return false }
+    let elapsed = at - (w.gone_at ?? (w.vanished_at ?? w.at))
+    let familiar = false
+    let full = true
+    let foreign = false
+    let book = t.data.find(w.save)
+    for q in bars {
+        if w.ids.contains(q.id) { familiar = true }
+        if (q.hp ?? 1.0) < 0.97 { full = false }
+        if book is .Some(i) && !w.key.is_empty() {
+            let a = t.data.books[i].lookup(q.id)
+            if !a.is_empty() && a != w.key { foreign = true }
+            if a == w.key && q.id != w.key && w.hp == 0.0 { familiar = true }
+        }
+    }
+    if foreign && !familiar { return false }
+    if w.saw_loading || w.left_at.is_some() { return false }
+    if pre != w.here && (map_part(pre) != map_part(w.here) || elapsed > 30000) { return false }
+    if w.hp > 0.0 { return elapsed < LOST_BAR }
+    if w.sure || elapsed > PHASE_GAP { return false }
+    let first = false
+    for q in bars {
+        if !w.ids.is_empty() && q.id == w.ids[0] { first = true }
+    }
+    if w.runes && elapsed > REMATCH_GAP { return false }
+    if first && full && (w.runes || elapsed > REMATCH_GAP) { return false }
+    true
+}
+
+/// Counter restarted in the middle of a fight.
+priv fn Tracker.resume(mut t: Tracker, o: Snapshot) {
+    if t.fighting || t.has_prev || !t.same_session { return }
+    if t.data.last.result != "fight" && t.data.last.result != "left" { return }
+    if t.data.last.save != t.character { return }
+    if ((t.last_wall ?? 0) - t.data.last.when).abs() > PHASE_GAP { return }
+    let pre = "${o.journey}|${o.place}|"
+    let save = t.data.last.save.clone()
+    let key = t.data.last.key.clone()
+    let i = t.data.at(save)
+    let ids: Vec<str> = []
+    for p in o.bars {
+        if p.id.is_empty() { continue }
+        let id = "$pre${p.id}"
+        if t.data.books[i].lookup(id) == key { ids.push(id) }
+    }
+    if ids.is_empty() { return }
+    let j = t.data.books[i].at(key)
+    if t.data.books[i].bosses[j].beaten { return }
+    t.fight = Fight { save, pre: pre.clone(), here: pre, key, ids }
+    t.fighting = true
+    t.remember("fight")
+    t.log("resuming fight: ${t.data.books[i].bosses[j].label}")
+}
+
+/// New character with an already used name: keep the old book as "name (n)".
+priv fn Tracker.split_old_book(mut t: Tracker, z: str, o: Snapshot) {
+    let .Some(i) = t.data.find(z) else { return }
+    let igt: i64 = o.igt ?? -1
+    if igt < 0 || igt > 180000 || t.data.books[i].igt < 600000 { return }
+    for n in 1..1000u64 {
+        let other = "$z ($n)"
+        if t.data.find(other).is_some() { continue }
+        t.data.books[i].name = other
+        break
+    }
+    if t.data.last.save == z { t.data.last = LastFight {} }
+    t.drop_prev()
+    t.dirty = true
+    t.log("new character: $z")
+}
+
+/// Characters sharing a name are told apart by play time.
+priv fn Tracker.pick_book(mut t: Tracker, name: str, o: Snapshot) -> str {
+    let igt: i64 = o.igt ?? 0
+    if igt <= 0 { return name.clone() }
+    t.split_old_book(name, o)
+    let best = name.clone()
+    let r: i64 = std.i64.MAX
+    if t.data.find(name) is .Some(i) {
+        let known = t.data.books[i].igt
+        r = (known - igt).abs()
+        if known < 600000 && r > 600000 && known == 0 { r = 0 }
+    }
+    for n in 1..100u64 {
+        let other = "$name ($n)"
+        let .Some(k) = t.data.find(other) else { break }
+        let d = (t.data.books[k].igt - igt).abs()
+        if d < r && d < 600000 {
+            r = d
+            best = other
+        }
+    }
+    if best != name { t.log("same name, different character: $best") }
+    best
+}
+
+priv fn Tracker.add_aliases(mut t: Tracker) {
+    let i = t.data.at(t.fight.save.clone())
+    for n in 0..t.fight.ids.len() {
+        let id = t.fight.ids[n].clone()
+        if t.data.books[i].lookup(id).is_empty() {
+            t.data.books[i].alias.push(Alias { from: id, to: t.fight.key.clone() })
+            t.dirty = true
+        }
+    }
+}
+
+priv fn join_sorted(names: Vec<str>) -> (str, str) {
+    let all: Vec<str> = []
+    for x in names {
+        if !all.contains(x) { all.push(x.clone()) }
+    }
+    all.sort()
+    let shorts: Vec<str> = []
+    for x in all {
+        let y = short_name(x)
+        if !shorts.contains(y) { shorts.push(y) }
+    }
+    (std.text.join(all, " & "), std.text.join(shorts, " & "))
+}
+
+priv fn partners(label: str) -> u64 {
+    label.split(" & ").len()
+}
+
+priv fn Tracker.open_entry(mut t: Tracker) {
+    let i = t.data.at(t.fight.save.clone())
+    if !t.fight.key.is_empty() { return }
+    let wall: i64 = t.last_wall ?? 0
+    let ids = t.fight.ids.clone()
+    // saved before map tiles were part of the id
+    for id in ids {
+        if !id.contains("@") || !t.data.books[i].lookup(id).is_empty() { continue }
+        let legacy = id[0..id.find("@") ?? 0]
+        let .Some(j) = t.data.books[i].find(legacy) else { continue }
+        t.data.books[i].bosses[j].id = id.clone()
+        if t.data.last.key == legacy { t.data.last.key = id.clone() }
+    }
+    for id in ids {
+        t.fight.key = t.data.books[i].lookup(id)
+        if !t.fight.key.is_empty() { break }
+    }
+    // restarted during a phase transition
+    if t.fight.key.is_empty() && !t.has_prev && t.same_session && t.data.last.save == t.fight.save
+        && (t.data.last.result == "fight" || (t.won_on_restart && t.data.last.result == "win"))
+        && !t.data.last.key.is_empty() && (wall - t.data.last.when).abs() < PHASE_GAP
+        && t.data.last.key.starts_with(t.fight.pre) {
+        let j = t.data.books[i].at(t.data.last.key.clone())
+        if !t.data.books[i].bosses[j].sure { t.fight.key = t.data.last.key.clone() }
+    }
+    if t.fight.key.is_empty() {
+        t.fight.key = ids[0].clone()
+        let (label, short) = join_sorted(t.fight.names)
+        t.data.books[i].bosses.push(Entry { id: ids[0].clone(), label, short, first_seen: wall })
+    }
+    let key = t.fight.key.clone()
+    let j = t.data.books[i].at(key)
+    if ids.contains(key) { // game language changed
+        let (label, short) = join_sorted(t.fight.names)
+        let old = t.data.books[i].bosses[j].label.clone()
+        if label != old && !label.starts_with("Boss ") && partners(label) == partners(old) {
+            t.log("name: $old -> $label")
+            t.data.books[i].bosses[j].label = label
+            t.data.books[i].bosses[j].short = short
+        }
+    }
+    let label = t.data.books[i].bosses[j].label.clone()
+    if t.data.books[i].bosses[j].beaten {
+        let won_at = t.data.books[i].bosses[j].when
+        if t.same_session && !t.data.books[i].bosses[j].sure && t.data.last.key == key && !t.has_prev
+            && (wall - won_at).abs() < PHASE_GAP {
+            t.log("boss is still alive, win reverted: $label")
+        } else {
+            let won = PastWin { time: t.data.books[i].bosses[j].time, deaths: t.data.books[i].bosses[j].deaths, when: won_at }
+            t.data.books[i].bosses[j].earlier.push(won)
+            if t.data.books[i].bosses[j].earlier.len() > 500 { t.data.books[i].bosses[j].earlier.drop_front(1) }
+            t.data.books[i].bosses[j].time = 0
+            t.data.books[i].bosses[j].deaths = 0
+            t.log("rematch: $label")
+        }
+        t.data.books[i].bosses[j].beaten = false
+        t.data.books[i].bosses[j].sure = false
+        t.data.books[i].bosses[j].when = 0
+    }
+    t.data.books[i].bosses[j].time += t.fight.ms
+    t.add_aliases()
+    t.dirty = true
+    t.remember("fight")
+    t.log("fight: $label (attempt ${t.data.books[i].bosses[j].deaths + 1})")
+}
+
+priv fn Tracker.finish(mut t: Tracker, result: str, reason: str, sure: bool) {
+    if !t.fighting { return }
+    if t.fight.key.is_empty() {
+        if result == "left" && t.fight.ms < MIN_FIGHT {
+            t.fighting = false
+            t.fight = Fight {}
+            return
+        }
+        t.open_entry()
+    }
+    let (i, j) = t.rec_of(true)
+    if result == "win" {
+        t.data.books[i].bosses[j].beaten = true
+        t.data.books[i].bosses[j].when = t.last_wall ?? 0
+        t.data.books[i].bosses[j].sure = sure
+        t.fight.sure = sure
+    } else if result == "death" {
+        t.data.books[i].bosses[j].deaths += 1
+    }
+    t.fight.result = result.clone()
+    t.fight.at = t.clock
+    t.fight.vanished_at = t.fight.gone_at
+    t.dirty = true
+    t.remember(result)
+    let why = if reason.is_empty() { "" } else { " ($reason)" }
+    let hp = std.f64.floor(t.fight.hp * 100.0 + 0.5).to_i64()
+    let label = t.data.books[i].bosses[j].label.clone()
+    t.log("$result$why: $label, deaths ${t.data.books[i].bosses[j].deaths}, time ${t.data.books[i].bosses[j].time / 1000} s, boss hp $hp%")
+    t.prev = std.mem.replace(mut t.fight, Fight {})
+    t.has_prev = true
+    t.fighting = false
+}
+
+/// Some defeats are scripted: the game moves you on and never counts a death.
+priv fn Tracker.abandon(mut t: Tracker, reason: str) {
+    // Grafted Scion
+    let tutorial = t.fighting && t.fight.here.contains("|m10_01|") && t.pre_now.contains("|m18_00|")
+    let low = false
+    if t.fighting && t.low_since is .Some(since) {
+        low = t.clock - since < 30000 && (t.fight.gone_at ?? t.clock) - since < 20000
+    }
+    if !tutorial && !low {
+        t.finish("left", reason, false)
+        return
+    }
+    t.low_since = .None
+    t.log("scripted defeat")
+    t.fight.gone_at = .None
+    let loaded = t.fight.saw_loading
+    t.die()
+    if t.has_prev { t.prev.saw_loading = loaded }
+    t.dead = false
+    if t.game_deaths.is_some() {
+        let i = t.data.at(t.character.clone())
+        t.data.books[i].correction += 1
+    }
+}
+
+priv fn Tracker.die(mut t: Tracker) {
+    t.death_pos = t.last_pos
+    t.death_place = t.pos_place.clone()
+    let b = t.data.at(t.character.clone())
+    t.data.books[b].deaths += 1
+    t.dirty = true
+    let at = t.clock
+    if t.fighting && t.fight.gone_at is .Some(gone) {
+        if (t.fight.hp > 0.0 || t.fight.runes) && at - gone > LATE_DEATH {
+            let result = if t.fight.hp == 0.0 { "win" } else { "left" }
+            t.finish(result, "", true)
+            t.drop_prev()
+        }
+    }
+    if t.fighting {
+        t.finish("death", "", false)
+        return
+    }
+    if t.has_prev && t.prev.save == t.character && t.prev.result != "death" && !t.prev.saw_loading
+        && t.prev.left_at.is_none() && at - (t.prev.vanished_at ?? t.prev.at) < LATE_DEATH {
+        let (i, j) = t.rec_of(false)
+        t.data.books[i].bosses[j].deaths += 1
+        if t.prev.result != "win" {
+            t.prev.result = "death"
+            t.prev.at = at
+            t.remember("death")
+        }
+        t.log("death right after the fight: ${t.data.books[i].bosses[j].label}")
+    } else {
+        t.log("death outside a boss fight")
+    }
+}
+
+priv fn Tracker.check_deaths(mut t: Tracker, o: Snapshot, at: i64) {
+    if o.deaths is .Some(z) && z >= 0 {
+        let known: i64 = t.game_deaths ?? -1
+        if known < 0 || z < known || z - known > 5 {
+            t.owed_deaths = 0
+            t.extra_deaths = 0
+        } else if z > known {
+            let n = z - known
+            let c = std.num.min(n, t.owed_deaths)
+            t.owed_deaths -= c
+            for _ in 0..(n - c).to_u64() {
+                t.die()
+                t.extra_deaths += 1
+                t.extra_at = at
+            }
+        }
+        t.game_deaths = .Some(z)
+    }
+    let hp: f64 = o.hp ?? std.f64.NAN
+    if !std.f64.is_finite(hp) { return }
+    if hp < 0.005 { t.low_ticks += 1 } else { t.low_ticks = 0 }
+    if t.low_ticks > 1 && t.fighting {
+        t.low_since = .Some(at)
+        t.low_place = t.pre_now.clone()
+    } else if hp > 0.02 && t.low_place == t.pre_now {
+        t.low_since = .None
+    }
+    if hp > 0.0 {
+        t.zero_since = .None
+        t.dead = false
+        return
+    }
+    if t.zero_since.is_none() {
+        t.zero_since = .Some(at)
+        t.zero_ticks = 0
+    }
+    t.zero_ticks += 1
+    if t.zero_ticks < 3 || t.dead || at - (t.zero_since ?? at) < DEATH_HOLD { return }
+    t.dead = true
+    if t.extra_deaths > 0 && at - t.extra_at < LATE_DEATH {
+        t.extra_deaths = 0
+        return
+    }
+    t.extra_deaths = 0
+    t.die()
+    if t.game_deaths.is_some() { t.owed_deaths += 1 }
+}
+
+priv fn Tracker.on_missing(mut t: Tracker, o: Snapshot, at: i64, dt: i64) {
+    t.zero_since = .None
+    if t.missing_since.is_none() { t.missing_since = .Some(at) }
+    if o.loading { t.same_session = false }
+    if t.fighting {
+        if t.fight.gone_at.is_none() {
+            t.fight.gone_at = .Some(at)
+            if t.fight.hp <= 0.02 { t.fight.hp = 0.0 }
+        }
+        // loading does not count towards the limits
+        t.fight.gone_at = .Some((t.fight.gone_at ?? at) + dt)
+        if o.loading {
+            t.fight.saw_loading = true
+            if t.fight.hp > 0.0 { t.finish("left", "loading", false) }
+        } else if at - (t.missing_since ?? at) > 600000 {
+            let result = if t.fight.hp == 0.0 { "win" } else { "left" }
+            t.finish(result, "no character", true)
+        }
+    }
+    // travelled somewhere else
+    if o.loading && t.closer_at.is_some() { t.gave_up = true }
+    if t.has_prev && o.loading { t.prev.saw_loading = true }
+}

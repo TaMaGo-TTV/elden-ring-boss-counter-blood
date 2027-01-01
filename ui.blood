@@ -1,0 +1,362 @@
+// Copyright (c) 2026 kolozmieczem
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Modified 2027: ported from C++ (src/ui.hpp) to Blood. Shapes are drawn in memory, only text uses
+// GDI+. The picture is as small as its content. German texts.
+
+/// Overlay drawing. Coordinates are for 1080p and get scaled.
+namespace erbc
+
+const CREAM: u32 = 0xFFE9E0CB
+const MUTED: u32 = 0xFFADA38E
+const GOLD: u32 = 0xFFD6B470
+const BLOOD_RED: u32 = 0xFFB03026
+const RULE: u32 = 0xD2B09258
+
+pub fn time_text(ms: i64, long: bool) -> str {
+    let s = ms / 1000
+    let sec = two((s % 60).to_u32())
+    if s >= 3600 || long {
+        "${s / 3600}:${two((s / 60 % 60).to_u32())}:$sec"
+    } else {
+        "${s / 60}:$sec"
+    }
+}
+
+pub fn deaths_text(n: i64) -> str { if n == 1 { "1 Tod" } else { "$n Tode" } }
+
+/// GDI+ objects that live as long as the program.
+@derive(Copy)
+pub struct Fonts {
+    priv family: u64
+    priv plain: u64
+    priv spaces: u64
+    priv ruler: u64
+}
+
+pub fn Fonts.load() -> Fonts needs { Win } {
+    let token: u64 = 0
+    let input: [u64; 3] = [1, 0, 0]
+    let _ = Win.gp_start(mut token, input, 0)
+    let list: u64 = 0
+    let _ = Win.gp_fonts(mut list)
+    let family: u64 = 0
+    if Win.gp_add_font(list, Win.font(), Win.font_size().to_i32()) == 0 {
+        let found: [u64; 1] = [0]
+        let n: i32 = 0
+        if Win.gp_families(list, 1, mut found, mut n) == 0 && n == 1 { family = found[0] }
+    }
+    if family == 0 { let _ = Win.gp_family(wide("Georgia"), 0, mut family) }
+    let plain: u64 = 0
+    let _ = Win.gp_typographic(mut plain)
+    let spaces: u64 = 0
+    let _ = Win.gp_clone_format(plain, mut spaces)
+    // typographic defaults plus MeasureTrailingSpaces
+    let _ = Win.gp_format_flags(spaces, 0x6804)
+    let bmp: u64 = 0
+    let _ = Win.gp_bitmap(1, 1, 0, 0x000E200B, 0, mut bmp)
+    let ruler: u64 = 0
+    let _ = Win.gp_graphics(bmp, mut ruler)
+    let _ = Win.gp_hint(ruler, 4)
+    Fonts { family, plain, spaces, ruler }
+}
+
+/// Width in design units.
+priv fn Fonts.width(f: Fonts, s: str, size: f64, k: f64) -> f64 needs { Win } {
+    if s.is_empty() { return 0.0 }
+    let font: u64 = 0
+    if Win.gp_font(f.family, (size * k).to_f32(), 0, 2, mut font) != 0 { return 0.0 }
+    let area: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let _ = Win.gp_measure(f.ruler, wide(s), -1, font, area, f.spaces, mut out, 0, 0)
+    let _ = Win.gp_free_font(font)
+    out[2].to_f64() / k
+}
+
+priv fn Fonts.ellipsize(f: Fonts, s: str, size: f64, k: f64, room: f64) -> str needs { Win } {
+    if f.width(s, size, k) <= room { return s.clone() }
+    let n = s.len()
+    while n > 1 {
+        n = s.floor_char_boundary(n - 1)
+        let t = "${s[0..n].trim()}…"
+        if f.width(t, size, k) <= room { return t }
+    }
+    "…"
+}
+
+@derive(Copy, Eq)
+priv enum Align { Left, Center, Right }
+
+priv struct Run {
+    priv text: str
+    priv x: f64
+    priv y: f64
+    priv size: f64
+    priv color: u32
+}
+
+/// A picture with premultiplied alpha. `left` and `top`: where it sits in the game window, in pixels.
+pub struct Canvas {
+    pub left: i64
+    pub top: i64
+    pub w: u64
+    pub h: u64
+    pub px: Vec<u32>
+    priv k: f64
+    priv runs: Vec<Run> = []
+}
+
+priv fn Canvas.new(left: i64, top: i64, w: u64, h: u64, k: f64) -> Canvas {
+    Canvas { left, top, w, h, k, px: Vec.filled(w * h, 0) }
+}
+
+/// `color` with its own alpha replaced by `a` (0 to 255), over `under`.
+priv fn over(under: u32, color: u32, a: u32) -> u32 {
+    let inv = 255 - a
+    let r = (((color >> 16) & 255) * a + ((under >> 16) & 255) * inv + 127) / 255
+    let g = (((color >> 8) & 255) * a + ((under >> 8) & 255) * inv + 127) / 255
+    let b = ((color & 255) * a + (under & 255) * inv + 127) / 255
+    let o = a + ((under >> 24) * inv + 127) / 255
+    (o << 24) | (r << 16) | (g << 8) | b
+}
+
+/// Strength at `v` (0 to 1) of a gradient given as position and strength pairs.
+priv fn gradient(stops: [(f64, f64)], v: f64) -> f64 {
+    for i in 1..stops.len() {
+        if v <= stops[i].0 {
+            let span = stops[i].0 - stops[i - 1].0
+            if span <= 0.0 { return stops[i].1 }
+            return stops[i - 1].1 + (stops[i].1 - stops[i - 1].1) * (v - stops[i - 1].0) / span
+        }
+    }
+    stops[stops.len() - 1].1
+}
+
+/// A box whose alpha is `alpha` times the gradient across times the strength of each row.
+priv fn Canvas.glow(mut c: Canvas, x: f64, y: f64, s: f64, h: f64, color: u32, alpha: f64, stops: [(f64, f64)], rows: Vec<f64>) {
+    let x0 = std.f64.floor(x * c.k + 0.5).to_i64() - c.left
+    let y0 = std.f64.floor(y * c.k + 0.5).to_i64() - c.top
+    let wide_px = std.num.max(1, std.f64.floor(s * c.k + 0.5).to_i64())
+    let across: Vec<f64> = Vec.with_capacity(wide_px.to_u64())
+    for i in 0..wide_px { across.push(gradient(stops, (i.to_f64() + 0.5) / wide_px.to_f64()) * alpha) }
+    for i in 0..rows.len() {
+        let py = y0 + i.to_i64()
+        if py < 0 || py >= c.h.to_i64() { continue }
+        let line = py.to_u64() * c.w
+        for j in 0..across.len() {
+            let px = x0 + j.to_i64()
+            if px < 0 || px >= c.w.to_i64() { continue }
+            let a = (across[j] * rows[i] + 0.5).to_u32()
+            if a == 0 { continue }
+            let at = line + px.to_u64()
+            c.px[at] = over(c.px[at], color, std.num.min(a, 255))
+        }
+    }
+}
+
+priv fn Canvas.shade(mut c: Canvas, x: f64, y: f64, s: f64, h: f64, alpha: f64) {
+    let n = (h * c.k).to_u64()
+    let rows: Vec<f64> = []
+    for i in 0..n {
+        let v = (i.to_f64() + 0.5) / n.to_f64()
+        let w = std.num.min(1.0, std.num.min(v, 1.0 - v) * 2.7)
+        rows.push(w * w * (3.0 - 2.0 * w))
+    }
+    c.glow(x, y, s, h, 0x00060504, alpha, [(0.0, 0.0), (0.25, 0.55), (0.58, 1.0), (0.8, 1.0), (1.0, 0.0)], rows)
+}
+
+priv fn Canvas.rule(mut c: Canvas, x: f64, y: f64, s: f64, h: f64, color: u32, peak: f64) {
+    let n = std.num.max(1, std.f64.floor(h * c.k + 0.5).to_u64())
+    let p1 = std.num.max(0.02, peak - 0.12)
+    let p2 = std.num.min(0.98, peak + 0.12)
+    c.glow(x, y, s, h, color, (color >> 24).to_f64(), [(0.0, 0.0), (p1, 1.0), (p2, 1.0), (1.0, 0.0)], Vec.filled(n, 1.0))
+}
+
+priv fn Canvas.write(mut c: Canvas, f: Fonts, s: str, x: f64, y: f64, size: f64, color: u32, align: Align) needs { Win } {
+    let from = x
+    if align != .Left {
+        let w = f.width(s, size, c.k)
+        from -= if align == .Center { w / 2.0 } else { w }
+    }
+    c.runs.push(Run { text: s.clone(), x: from, y, size, color })
+}
+
+/// Draws the collected text onto a finished bitmap of the same size at `bits`.
+pub fn Canvas.draw_text(c: Canvas, f: Fonts, bits: u64) needs { Win } {
+    let bmp: u64 = 0
+    if Win.gp_bitmap(c.w.to_i32(), c.h.to_i32(), c.w.to_i32() * 4, 0x000E200B, bits, mut bmp) != 0 { return }
+    let g: u64 = 0
+    if Win.gp_graphics(bmp, mut g) == 0 {
+        let _ = Win.gp_smooth(g, 4)
+        for t in c.runs {
+            let path: u64 = 0
+            if Win.gp_path(0, mut path) != 0 { continue }
+            let area: [f32; 4] = [(t.x * c.k - c.left.to_f64()).to_f32(), (t.y * c.k - c.top.to_f64()).to_f32(), 0.0, 0.0]
+            let _ = Win.gp_string(path, wide(t.text), -1, f.family, 0, (t.size * c.k).to_f32(), area, f.plain)
+            let a = (t.color >> 24) * 34 / 255
+            for i in 1..4u64 {
+                let pen: u64 = 0
+                if Win.gp_pen(a << 24, ((4 - i).to_f64() * 1.6 * c.k).to_f32(), 0, mut pen) == 0 {
+                    let _ = Win.gp_pen_join(pen, 2)
+                    let _ = Win.gp_draw(g, pen, path)
+                    let _ = Win.gp_free_pen(pen)
+                }
+            }
+            let brush: u64 = 0
+            if Win.gp_brush(t.color, mut brush) == 0 {
+                let _ = Win.gp_fill(g, brush, path)
+                let _ = Win.gp_free_brush(brush)
+            }
+            let _ = Win.gp_free_path(path)
+        }
+        let _ = Win.gp_flush(g, 1)
+        let _ = Win.gp_free_graphics(g)
+    }
+    let _ = Win.gp_free_image(bmp)
+}
+
+pub struct Look {
+    pub book: bool = false
+    pub selected: str = ""
+    pub message: str = ""
+    pub igt: i64 = 0
+    pub in_game: bool = false
+    pub has_character: bool = false
+}
+
+/// Bosses for the list, newest first.
+pub fn sorted_bosses(k: Book) -> Vec<u64> {
+    let v: Vec<u64> = [i for i in 0..k.bosses.len()]
+    v.sort_by { a, b => k.bosses[b].first_seen.cmp(k.bosses[a].first_seen) }
+    v
+}
+
+priv fn draw_card(mut c: Canvas, f: Fonts, d: Card, small: bool, right: f64, y: f64) needs { Win } {
+    let s = 300.0
+    let x = right - s
+    let died = d.state == "death"
+    let won = d.state == "win"
+    if small {
+        let color: u32 = if died { 0xFFD67462 } else if won { GOLD } else { CREAM }
+        c.shade(x, y - 6.0, s, 34.0, 150.0)
+        c.write(f, "${time_text(d.time, false)}   ·   ${deaths_text(d.deaths)}", right - 34.0, y, 17.0, color, .Right)
+        return
+    }
+    c.shade(x - 40.0, y - 20.0, s + 62.0, 118.0, 178.0)
+    let size: f64 = 25.0
+    while size > 18.0 && f.width(d.short, size, c.k) > s - 40.0 { size -= 1.0 }
+    let name = f.ellipsize(d.short, size, c.k, s - 40.0)
+    c.write(f, name, right - 34.0, y + (25.0 - size) * 0.6, size, if won { GOLD } else { CREAM }, .Right)
+    let accent = if died { BLOOD_RED } else if won { GOLD } else { RULE }
+    c.rule(x - 20.0, y + 35.0, s + 14.0, if died || won { 1.6 } else { 1.0 }, accent, 0.8)
+    let time = time_text(d.time, false)
+    c.write(f, time, right - 34.0, y + 43.0, 21.0, if died { MUTED } else { CREAM }, .Right)
+    let gap = std.num.max(76.0, f.width(time, 21.0, c.k) + 18.0)
+    let deaths = if won { "besiegt,  ${deaths_text(d.deaths)}" } else { deaths_text(d.deaths) }
+    c.write(f, deaths, right - 34.0 - gap, y + 45.5, 18.0, if died { 0xFFD65C4C } else { MUTED }, .Right)
+}
+
+/// Dims the game and draws a dark panel with soft edges.
+priv fn Canvas.panel(mut c: Canvas, x: f64, y: f64, s: f64, h: f64) {
+    let steps: Vec<u32> = [over(0, 0, 120)]
+    for i in 0..26u64 {
+        let last = steps[steps.len() - 1]
+        steps.push(over(last, 0x00090807, if i == 25 { 170 } else { 7 }))
+    }
+    let across: Vec<f64> = []
+    for i in 0..c.w {
+        let px = (i.to_f64() + 0.5) / c.k
+        across.push(std.num.max(0.0, std.num.max(x - px, px - x - s)))
+    }
+    for j in 0..c.h {
+        let py = (j.to_f64() + 0.5) / c.k
+        let down = std.num.max(0.0, std.num.max(y - py, py - y - h)) / 0.6
+        let line = j * c.w
+        for i in 0..c.w {
+            let far = std.num.max(across[i], down)
+            let n: u64 = if far >= 59.4 { 0 } else { std.num.min(26, (27.0 - far / 2.2).to_u64()) }
+            c.px[line + i] = steps[n]
+        }
+    }
+}
+
+priv fn draw_book(mut c: Canvas, f: Fonts, t: Tracker, look: Look, sw: f64) needs { Win } {
+    let s = 760.0
+    let h = 640.0
+    let x = (sw - s) / 2.0
+    let y = 200.0
+    let mid = x + s / 2.0
+    c.panel(x, y, s, h)
+    c.write(f, "Bosskämpfe", mid, y + 20.0, 34.0, CREAM, .Center)
+    c.rule(x + 60.0, y + 72.0, s - 120.0, 1.2, RULE, 0.5)
+    let at = t.data.find(t.character)
+    if !look.has_character || at.is_none() {
+        c.write(f, "Lade einen Charakter, um seine Kämpfe zu sehen.", mid, y + 280.0, 21.0, MUTED, .Center)
+        return
+    }
+    let b: view Book = t.data.books[at ?? 0]
+    let v = sorted_bosses(b)
+    let sel: u64 = 0
+    let felled: u64 = 0
+    for i in 0..v.len() {
+        if b.bosses[v[i]].id == look.selected { sel = i }
+        if b.bosses[v[i]].beaten { felled += 1 }
+    }
+    let header = "${t.character},  ${time_text(look.igt, true)} gespielt,  ${deaths_text(t.total_deaths())}"
+    c.write(f, f.ellipsize(header, 19.0, c.k, s - 80.0), mid, y + 84.0, 19.0, MUTED, .Center)
+    if v.is_empty() { c.write(f, "Dein erster Boss wartet noch.", mid, y + 290.0, 21.0, MUTED, .Center) }
+    let rows: u64 = 10
+    let from: u64 = if sel > rows / 2 { sel - rows / 2 } else { 0 }
+    from = std.num.min(from, if v.len() > rows { v.len() - rows } else { 0 })
+    for i in from..std.num.min(v.len(), from + rows) {
+        let e: view Entry = b.bosses[v[i]]
+        let top = y + 128.0 + (i - from).to_f64() * 43.0
+        if i == sel {
+            c.rule(x + 20.0, top, s - 40.0, 40.0, 0x3EC4A05C, 0.35)
+            c.rule(x + 20.0, top, s - 40.0, 1.0, 0x96C4A05C, 0.35)
+            c.rule(x + 20.0, top + 39.0, s - 40.0, 1.0, 0x96C4A05C, 0.35)
+        }
+        let suffix = if e.earlier.is_empty() { "" } else { "  ×${e.earlier.len() + 1}" }
+        let name = f.ellipsize(e.label, 20.0, c.k, 380.0 - f.width(suffix, 17.0, c.k))
+        c.write(f, "$name$suffix", x + 44.0, top + 8.0, 20.0, if e.beaten { CREAM } else { MUTED }, .Left)
+        c.write(f, deaths_text(e.deaths), x + 530.0, top + 9.0, 18.0, if e.deaths > 0 { 0xFFCD6A58 } else { MUTED }, .Right)
+        c.write(f, time_text(e.time, false), x + 616.0, top + 9.0, 18.0, CREAM, .Right)
+        c.write(f, if e.beaten { "besiegt" } else { "offen" }, x + s - 42.0, top + 9.0, 18.0, if e.beaten { GOLD } else { MUTED }, .Right)
+    }
+    c.rule(x + 60.0, y + h - 74.0, s - 120.0, 1.0, RULE, 0.5)
+    if !v.is_empty() { c.write(f, "$felled von ${v.len()} besiegt", mid, y + h - 62.0, 18.0, CREAM, .Center) }
+    c.write(f, "F7 schließen     Nur zum Korrigieren:  Bild auf / ab wählen,  Pos1 / Ende Tode,  Einfg besiegt", mid, y + h - 34.0, 15.0, MUTED, .Center)
+}
+
+/// `.None` when there is nothing to show.
+pub fn draw(t: Tracker, look: Look, f: Fonts, w: u64, h: u64) -> Option<Canvas> needs { Win } {
+    let k = std.num.max(0.4, h.to_f64() / 1080.0)
+    let sw = w.to_f64() / k
+    if look.book {
+        let c = Canvas.new(0, 0, w, h, k)
+        draw_book(mut c, f, t, look, sw)
+        return .Some(c)
+    }
+    let card = t.card()
+    let mode = t.data.view_mode
+    if look.message.is_empty() {
+        if mode == 2 || !look.in_game || (mode == 1 && card.is_none()) { return .None }
+    }
+    let right = sw - 22.0
+    let y = 40.0
+    let left = std.num.max(0.0, std.f64.floor((sw - 420.0) * k)).to_i64()
+    let c = Canvas.new(left, 0, w - left.to_u64(), std.num.min(h, (150.0 * k).to_u64() + 1), k)
+    if !look.message.is_empty() {
+        c.shade(right - 380.0, y - 8.0, 390.0, 40.0, 170.0)
+        c.write(f, look.message, right - 34.0, y, 18.0, CREAM, .Right)
+    } else if card is .Some(d) {
+        draw_card(mut c, f, d, mode == 1, right, y)
+    } else {
+        c.shade(right - 280.0, y - 6.0, 290.0, 34.0, 120.0)
+        c.write(f, "${time_text(look.igt, true)}   ·   ${deaths_text(t.total_deaths())}", right - 34.0, y, 17.0, 0xE1CDC4AE, .Right)
+    }
+    .Some(c)
+}

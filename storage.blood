@@ -1,0 +1,160 @@
+// Copyright (c) 2026 kolozmieczem
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Modified 2027: ported from C++ (src/storage.hpp) to Blood. Same file format.
+
+/// Text form of the results. It goes to two files in turn, so a broken write never takes the good
+/// copy with it.
+namespace erbc
+
+priv fn escape(s: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '\\' {
+            o.push_str("\\\\")
+        } else if c == '\t' {
+            o.push_str("\\t")
+        } else if c == '\n' {
+            o.push_str("\\n")
+        } else if c < ' ' {
+            o.push_byte(' ')
+        } else {
+            o.push_byte(c)
+        }
+    }
+    std.text.from_utf8_lossy(o.view_of())
+}
+
+priv fn unescape(s: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\\' && i + 1 < s.len() {
+            i += 1
+            let n = s.byte(i)
+            o.push_byte(if n == 't' { '\t' } else if n == 'n' { '\n' } else { n })
+        } else {
+            o.push_byte(c)
+        }
+        i += 1
+    }
+    std.text.from_utf8_lossy(o.view_of())
+}
+
+pub fn checksum(s: [u8]) -> u32 {
+    let h: u32 = 2166136261
+    for c in s {
+        h = (h ^ c.to_u32()).wrapping_mul(16777619)
+    }
+    h
+}
+
+priv fn hex8(n: u32) -> str {
+    let digits = "0123456789abcdef"
+    let o = std.bytes.Bytes.with_capacity(8)
+    for i in 0..8u32 {
+        o.push_byte(digits.byte(((n >> (28 - i * 4)) & 15).to_u64()))
+    }
+    std.text.from_utf8_lossy(o.view_of())
+}
+
+priv fn flag(b: bool) -> str { if b { "1" } else { "0" } }
+
+pub fn Data.text(d: Data) -> str {
+    let o = "U\t${d.view_mode}\n"
+    let books: Vec<u64> = [i for i in 0..d.books.len()]
+    books.sort_by { a, b => std.text.cmp(d.books[a].name, d.books[b].name) }
+    for i in books {
+        let k: view Book = d.books[i]
+        o.push("S\t${escape(k.name)}\t${k.deaths}\t${k.igt}\t${k.correction}\n")
+        let order: Vec<u64> = [j for j in 0..k.bosses.len()]
+        order.sort_by { a, b => std.text.cmp(k.bosses[a].id, k.bosses[b].id) }
+        for j in order {
+            let b: view Entry = k.bosses[j]
+            o.push("B\t${escape(b.id)}\t${escape(b.label)}\t${escape(b.short)}\t${b.time}\t${b.deaths}\t")
+            o.push("${flag(b.beaten)}\t${flag(b.sure)}\t${b.first_seen}\t${b.when}\n")
+            for w in b.earlier { o.push("W\t${w.time}\t${w.deaths}\t${w.when}\n") }
+        }
+        let names: Vec<u64> = [j for j in 0..k.alias.len()]
+        names.sort_by { a, b => std.text.cmp(k.alias[a].from, k.alias[b].from) }
+        for j in names { o.push("A\t${escape(k.alias[j].from)}\t${escape(k.alias[j].to)}\n") }
+    }
+    if !d.last.key.is_empty() {
+        o.push("O\t${escape(d.last.save)}\t${escape(d.last.key)}\t${escape(d.last.result)}\t${d.last.when}\n")
+    }
+    o.push("END\n")
+    o
+}
+
+/// The whole file: a header with a serial number and a checksum, then the text.
+pub fn Data.file(d: Data, serial: i64) -> str {
+    let t = d.text()
+    "ERBC1 $serial ${hex8(checksum(t))}\n$t"
+}
+
+priv fn signed(s: str) -> i64 { std.text.parse_i64(s) ?? 0 }
+
+priv fn count(s: str) -> i64 { std.num.max(0, signed(s)) }
+
+pub struct Loaded {
+    pub serial: i64
+    pub data: Data
+}
+
+/// `.None` when the file is cut off or damaged.
+pub fn parse_results(file: [u8]) -> Option<Loaded> {
+    let nl: u64 = 0
+    while nl < file.len() && file[nl] != '\n' { nl += 1 }
+    if nl == file.len() { return .None }
+    let head = std.text.from_utf8_lossy(file[0..nl]).split(" ")
+    if head.len() != 3 || head[0] != "ERBC1" { return .None }
+    let serial = std.text.parse_i64(head[1]) ?? -1
+    let body: [u8] = file[nl + 1..]
+    let sum: u64 = std.num.parse_u64_radix(head[2].trim(), 16) ?? std.u64.MAX
+    if serial < 0 || sum != checksum(body).to_u64() { return .None }
+    let text = std.text.from_utf8_lossy(body)
+    if !text.ends_with("END\n") { return .None }
+
+    let d = Data {}
+    let book: Option<u64> = .None
+    let boss: Option<u64> = .None
+    for line in text.split("\n") {
+        let p: Vec<str> = [unescape(x) for x in line.split("\t")]
+        let n = p.len()
+        if p[0] == "U" && n > 1 {
+            d.view_mode = count(p[1])
+        } else if p[0] == "S" && n > 2 {
+            let i = d.at(p[1])
+            d.books[i].deaths = count(p[2])
+            if n > 3 { d.books[i].igt = count(p[3]) }
+            if n > 4 { d.books[i].correction = signed(p[4]) }
+            book = .Some(i)
+            boss = .None
+        } else if p[0] == "O" && n > 4 {
+            d.last = LastFight { save: p[1].clone(), key: p[2].clone(), result: p[3].clone(), when: count(p[4]) }
+        } else if book is .Some(i) {
+            if p[0] == "B" && n > 9 {
+                let j = d.books[i].at(p[1])
+                d.books[i].bosses[j].label = p[2].clone()
+                d.books[i].bosses[j].short = p[3].clone()
+                d.books[i].bosses[j].time = count(p[4])
+                d.books[i].bosses[j].deaths = count(p[5])
+                d.books[i].bosses[j].beaten = count(p[6]) > 0
+                d.books[i].bosses[j].sure = count(p[7]) > 0
+                d.books[i].bosses[j].first_seen = count(p[8])
+                d.books[i].bosses[j].when = count(p[9])
+                boss = .Some(j)
+            } else if p[0] == "W" && n > 3 && boss is .Some(j) {
+                d.books[i].bosses[j].earlier.push(PastWin { time: count(p[1]), deaths: count(p[2]), when: count(p[3]) })
+            } else if p[0] == "A" && n > 2 {
+                d.books[i].alias.push(Alias { from: p[1].clone(), to: p[2].clone() })
+            }
+        }
+    }
+    .Some(Loaded { serial, data: d })
+}
