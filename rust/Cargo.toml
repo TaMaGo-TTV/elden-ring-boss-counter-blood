@@ -1,0 +1,19 @@
+[package]
+name = "elden-ring-boss-counter"
+version = "2.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Automatic boss, time and death counter for Elden Ring"
+license = "MPL-2.0"
+publish = false
+
+[[bin]]
+name = "EldenRingBossCounter-Rust"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+overflow-checks = true
