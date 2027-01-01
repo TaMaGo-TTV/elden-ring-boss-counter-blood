@@ -1,0 +1,207 @@
+<!doctype html>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0, https://mozilla.org/MPL/2.0/
+     Written by the Elden Ring Boss Counter. The font is EB Garamond, SIL Open Font License 1.1. -->
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elden Ring Statistik</title>
+<style>
+@font-face { font-family: counter; src: url(data:font/ttf;base64,%FONT%); }
+:root { color-scheme: dark; --back: #0d0d0b; --line: #37301f; --text: #e9e0cb; --muted: #ada38e; --gold: #d6b470; --red: #d9705d; --mark: #221d12; }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 1120px; padding: 48px 28px 80px; background: var(--back); color: var(--text);
+       font: 18px/1.45 counter, Georgia, serif; font-variant-numeric: tabular-nums lining-nums; }
+h1, h2, h3, h4, th { font-weight: normal; margin: 0; }
+h1 { font-size: 36px; line-height: 1.2; }
+h2 { font-size: 30px; margin-top: 52px; }
+h3 { font-size: 23px; margin: 44px 0 10px; }
+h4 { font-size: 18px; display: flex; justify-content: space-between; color: var(--gold); border-bottom: 1px solid var(--line); padding-bottom: 3px; }
+p { margin: 4px 0 0; }
+.muted, th { color: var(--muted); }
+.gold { color: var(--gold); }
+.red { color: var(--red); }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 30px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { padding-top: 0; font-size: 16px; white-space: nowrap; }
+.n { text-align: right; white-space: nowrap; }
+th:last-child, td:last-child { padding-right: 0; }
+button { all: unset; cursor: pointer; }
+button:hover { color: var(--gold); }
+button:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+#people { margin: 30px -10px 0; }
+#people th:first-child, #people td:first-child { padding-left: 10px; }
+#people th:last-child, #people td:last-child { padding-right: 10px; }
+#people tr.on td { background: var(--mark); }
+#people tr.on button { color: var(--gold); }
+#people tbody tr { cursor: pointer; }
+.bar { display: block; height: 4px; margin: 5px 0 2px auto; border-radius: 0 2px 2px 0; background: var(--line); }
+.bar i { display: block; height: 100%; border-radius: inherit; background: var(--gold); }
+.deaths i { background: var(--red); }
+.deaths { background: none; }
+dl { display: flex; flex-wrap: wrap; gap: 20px 56px; margin: 18px 0 0; }
+dt { color: var(--muted); font-size: 16px; }
+dd { margin: 0; font-size: 32px; line-height: 1.2; }
+.earlier { font-size: 15px; color: var(--muted); }
+.pick { display: flex; gap: 26px; color: var(--muted); }
+.pick [aria-pressed=true] { color: var(--text); border-bottom: 2px solid var(--gold); }
+.regions { columns: 3 300px; column-gap: 44px; margin-top: 22px; }
+.regions section { break-inside: avoid; margin-bottom: 26px; }
+.regions ul { list-style: none; margin: 6px 0 0; padding: 0; font-size: 16.5px; line-height: 1.35; }
+.regions li { display: flex; justify-content: space-between; gap: 14px; padding: 3px 0; }
+.regions small { display: block; color: var(--muted); font-size: 14px; }
+.regions .done { color: var(--muted); }
+@media (max-width: 600px) { body { padding: 28px 16px 60px; } h1 { font-size: 29px; } dl { gap: 16px 34px; } dd { font-size: 26px; }
+                           th, td { padding-right: 16px; } }
+@media print { :root { color-scheme: light; --back: #fff; --line: #cfc6b0; --text: #16130c; --muted: #5d5543; --gold: #765610; --red: #a5301c; --mark: #f4efe2; }
+               body { padding: 0; max-width: none; } .pick { display: none; } }
+</style>
+
+<header>
+  <h1>Meine Bosskämpfe in Elden Ring</h1>
+  <p class="muted">Stand %WHEN%, erstellt mit dem Elden Ring Boss Counter %VERSION%</p>
+</header>
+<div id="people" class="scroll"></div>
+<main id="one"></main>
+
+<script type="text/plain" id="list">%LIST%</script>
+<script type="text/plain" id="data">%DATA%</script>
+<script>
+const $ = id => document.getElementById(id);
+
+/** An element with text or other elements in it. */
+function make(tag, kind, ...inner) {
+  const e = document.createElement(tag);
+  if (kind) e.className = kind;
+  e.append(...inner.filter(x => x !== null));
+  return e;
+}
+
+const unescape = s => s.replace(/\\(.)/g, (_, c) => ({ t: '\t', n: '\n', l: '<' })[c] ?? c);
+const lines = id => $(id).textContent.split('\n').map(l => l.split('\t').map(unescape));
+
+// the same lines the counter keeps in its results file
+const regions = [], people = [];
+let latest = '';
+for (const p of lines('list')) {
+  if (p[0] === 'R' || p[0] === 'D') regions.push({ name: p[1], dlc: p[0] === 'D', bosses: [] });
+  if (p[0] === 'B') regions.at(-1).bosses.push({ flag: p[1], name: p[2], place: p[3] });
+}
+for (const p of lines('data')) {
+  const k = people.at(-1);
+  if (p[0] === 'S') people.push({ name: p[1], deaths: Math.max(0, +p[2] + +p[4]), played: +p[3], journey: 0, beaten: null, fights: [] });
+  if (p[0] === 'F') { k.journey = +p[1]; k.beaten = new Set(p[2].split(',')); }
+  if (p[0] === 'B') k.fights.push({ name: p[2], journey: parseInt(p[1]) || 0, time: +p[4], deaths: +p[5], won: p[6] === '1', first: +p[8], when: +p[9], earlier: [] });
+  if (p[0] === 'W') k.fights.at(-1).earlier.push({ time: +p[1], deaths: +p[2], when: +p[3] });
+  if (p[0] === 'O') latest = p[1];
+}
+
+const all = regions.flatMap(r => r.bosses);
+const beaten = (k, bosses) => bosses.filter(b => k.beaten.has(b.flag)).length;
+const sum = (list, f) => list.reduce((n, x) => n + f(x), 0);
+const number = n => n.toLocaleString('de-DE');
+const deaths = n => n === 1 ? '1 Tod' : `${number(n)} Toden`;
+const date = ms => ms > 0 ? new Date(ms).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '';
+function time(ms) {
+  const s = Math.floor(ms / 1000), two = n => String(n).padStart(2, '0');
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+}
+
+function bar(kind, share, width) {
+  const inner = make('i'), e = make('span', 'bar ' + kind, inner);
+  e.style.width = width + 'px';
+  inner.style.width = 100 * share + '%';
+  if (kind) inner.style.marginLeft = 'auto';
+  return e;
+}
+
+const columns = [
+  ['Boss', f => f.name, 1],
+  ['Tode', f => f.deaths, -1, 'n'],
+  ['Kampfzeit', f => f.time, -1, 'n'],
+  ['Ergebnis', f => f.won ? 1 : 0, -1],
+  ['Besiegt am', f => f.when, -1],
+  ['Erster Versuch', f => f.first, -1],
+];
+let shown = null, order = [5, -1], onlyMissing = false;
+
+function fights(k) {
+  if (!k.fights.length) return make('p', 'muted', 'Noch keine Bosskämpfe gezählt.');
+  const [by, way] = order, value = columns[by][1];
+  const sorted = [...k.fights].sort((a, b) => way * (typeof value(a) === 'string' ? value(a).localeCompare(value(b), 'de') : value(a) - value(b)));
+  const most = Math.max(1, ...k.fights.map(f => f.deaths));
+  const head = make('tr', '', ...columns.map(([name, , first, kind], i) => {
+    const b = make('button', '', name + (i === by ? (way > 0 ? ' ↑' : ' ↓') : ''));
+    b.onclick = () => { order = [i, i === by ? -way : first]; show(k); };
+    const th = make('th', kind, b);
+    if (i === by) th.ariaSort = way > 0 ? 'ascending' : 'descending';
+    return th;
+  }));
+  const rows = sorted.map(f => make('tr', '',
+    make('td', '', f.name, f.journey > 0 ? make('span', 'muted', `, NG+${f.journey}`) : null, ...f.earlier.map(w => make('div', 'earlier', `schon besiegt am ${date(w.when)}, mit ${deaths(w.deaths)} in ${time(w.time)}`))),
+    make('td', 'n', number(f.deaths), bar('deaths', f.deaths / most, 90)),
+    make('td', 'n', time(f.time)),
+    make('td', f.won ? 'gold' : 'muted', f.won ? 'besiegt' : 'offen'),
+    make('td', '', f.won ? date(f.when) : ''),
+    make('td', 'muted', date(f.first))));
+  return make('div', 'scroll', make('table', '', make('thead', '', head), make('tbody', '', ...rows)));
+}
+
+function checklist(k) {
+  if (!k.beaten) return [make('p', 'muted', 'Für diesen Charakter noch nicht gelesen. Lade ihn einmal im Spiel, während der Counter läuft, und exportiere dann noch mal.')];
+  const choice = (name, on) => {
+    const b = make('button', '', name);
+    b.ariaPressed = on === onlyMissing;
+    b.onclick = () => { onlyMissing = on; show(k); };
+    return b;
+  };
+  const out = [make('div', 'pick', choice('Alle Bosse', false), choice('Nur fehlende', true))];
+  for (const dlc of [false, true]) {
+    const part = regions.filter(r => r.dlc === dlc), bosses = part.flatMap(r => r.bosses);
+    const open = part.filter(r => !onlyMissing || beaten(k, r.bosses) < r.bosses.length);
+    out.push(make('h3', '', dlc ? 'Shadow of the Erdtree (DLC), ' : 'Grundspiel, ', make('span', 'gold', `${beaten(k, bosses)} von ${bosses.length} besiegt`)));
+    out.push(make('div', 'regions', ...open.map(r => make('section', '',
+      make('h4', '', r.name, make('span', '', `${beaten(k, r.bosses)} / ${r.bosses.length}`)),
+      make('ul', '', ...r.bosses.filter(b => !onlyMissing || !k.beaten.has(b.flag)).map(b => {
+        const done = k.beaten.has(b.flag);
+        return make('li', done ? 'done' : '', make('span', '', b.name, b.place ? make('small', '', b.place) : null), make('span', done ? 'gold' : 'red', done ? 'besiegt' : 'fehlt'));
+      }))))));
+  }
+  return out;
+}
+
+function show(k) {
+  shown = k;
+  const figure = (name, value) => make('div', '', make('dt', '', name), make('dd', '', value));
+  $('one').replaceChildren(
+    make('h2', '', k.name, k.journey > 0 ? make('span', 'muted', `, NG+${k.journey}`) : null),
+    make('dl', '',
+      figure('Spielzeit', time(k.played)),
+      figure('Tode insgesamt', number(k.deaths)),
+      figure('Tode bei Bossen', number(sum(k.fights, f => f.deaths + sum(f.earlier, w => w.deaths)))),
+      figure('Zeit in Bosskämpfen', time(sum(k.fights, f => f.time + sum(f.earlier, w => w.time)))),
+      ...(k.beaten ? [figure('Bosse besiegt', `${beaten(k, all)} / ${all.length}`)] : [])),
+    make('h3', '', 'Meine Kämpfe'), fights(k),
+    make('h3', '', 'Alle Bosse des Spiels'), ...checklist(k));
+  overview();
+}
+
+function overview() {
+  if (people.length < 2) return;
+  const head = ['Charakter', 'Spielzeit', 'Tode', 'Bosse besiegt'].map((t, i) => make('th', i ? 'n' : '', t));
+  const rows = people.map(k => {
+    const n = k.beaten && beaten(k, all), b = make('button', '', k.name);
+    b.ariaPressed = k === shown;
+    const row = make('tr', k === shown ? 'on' : '', make('td', '', b, k.journey > 0 ? make('span', 'muted', `, NG+${k.journey}`) : null),
+      make('td', 'n', time(k.played)), make('td', 'n', number(k.deaths)),
+      k.beaten ? make('td', 'n', `${n} / ${all.length}`, bar('', n / all.length, 140)) : make('td', 'n muted', 'noch nicht gelesen'));
+    row.onclick = () => show(k);
+    return row;
+  });
+  $('people').replaceChildren(make('table', '', make('thead', '', make('tr', '', ...head)), make('tbody', '', ...rows)));
+}
+
+people.sort((a, b) => b.played - a.played);
+if (people.length) show(people.find(k => k.name === latest) ?? people[0]);
+else $('one').append(make('p', 'muted', 'Noch keine Charaktere gezählt.'));
+</script>

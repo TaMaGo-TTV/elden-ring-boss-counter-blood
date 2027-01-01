@@ -1,0 +1,270 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+/// Questions when the program starts: about starting on its own, and about a new version if there is
+/// one. They run as a process of their own, so the counter never waits for them. Nothing is downloaded
+/// or changed before the user says yes.
+namespace erbc
+
+// The repository by its number. Names can be given up and then belong to someone else.
+const RELEASE: str = "https://api.github.com/repositories/1520936415/releases/latest"
+const DOWNLOADS: str = "https://github.com/"
+const FILE: str = "EldenRingBossCounter.exe"
+const TITLE: str = "Elden Ring Boss Counter"
+
+// GitHub's answer, the parts we need
+
+@derive(std.Json)
+pub struct Asset {
+    pub name: str
+    pub browser_download_url: str
+    pub digest: Option<str>
+}
+
+@derive(std.Json)
+pub struct Answer {
+    pub tag_name: str
+    pub assets: Vec<Asset>
+}
+
+pub struct Release {
+    pub version: str
+    pub url: str
+    /// SHA-256 as GitHub calculated it at the upload.
+    pub hash: str
+}
+
+/// "2.10.0" as one number, so that it is newer than "2.9.0".
+priv fn number(version: str) -> Option<u64> {
+    let p = version.split(".")
+    if p.len() != 3 { return .None }
+    let n: u64 = 0
+    for x in p {
+        let v: u32 = std.num.parse_u32(x) ?? 1000000
+        if v >= 1000000 { return .None }
+        n = n * 1000000 + v.to_u64()
+    }
+    .Some(n)
+}
+
+/// The release in GitHub's answer if it is newer than `mine` and has our file.
+pub fn newer_release(answer: str, mine: str) -> Option<Release> {
+    let .Ok(r) = (try std.json.decode<Answer>(answer)) else { return .None }
+    let version = if r.tag_name.starts_with("v") { r.tag_name[1..r.tag_name.len()].clone() } else { r.tag_name.clone() }
+    let .Some(theirs) = number(version) else { return .None }
+    let .Some(ours) = number(mine) else { return .None }
+    if theirs <= ours { return .None }
+    for a in r.assets {
+        if a.name != FILE || !a.browser_download_url.starts_with(DOWNLOADS) { continue }
+        if a.digest is .Some(d) && d.starts_with("sha256:") && d.len() == 71 {
+            let hash = d[7..71].clone()
+            return .Some(Release { version, url: a.browser_download_url.clone(), hash: std.text.ascii_lower_str(hash) })
+        }
+    }
+    .None
+}
+
+priv fn sha256_hex(data: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let o = ""
+    for b in std.crypto.sha256(data) {
+        let hi = (b >> 4).to_u64()
+        let lo = (b & 15).to_u64()
+        o.push(digits[hi..hi + 1])
+        o.push(digits[lo..lo + 1])
+    }
+    o
+}
+
+pub struct Download {
+    pub data: Vec<u8> = []
+    /// Empty when everything went well.
+    pub error: str = ""
+}
+
+/// Loads an address with at most `limit` bytes. Windows checks the certificate and follows redirects,
+/// but never from https to http.
+priv fn download(url: str, limit: u64) -> Download needs { Win } {
+    let out = Download {}
+    let secure = url.starts_with("https://")
+    if !secure && !url.starts_with("http://") { return Download { error: "unknown kind of address" } }
+    let rest = url[(if secure { 8u64 } else { 7u64 })..url.len()].clone()
+    let slash: u64 = rest.find("/") ?? 0
+    if slash == 0 { return Download { error: "address without a path" } }
+    let host = rest[0..slash].clone()
+    let path = rest[slash..rest.len()].clone()
+    let port: u32 = if secure { 443 } else { 80 }
+    let at: u64 = host.find(":") ?? 0
+    if at > 0 {
+        port = std.num.parse_u32(host[at + 1..host.len()]) ?? 0
+        host = host[0..at].clone()
+    }
+    let session = Win.http_open(wide("EldenRingBossCounter/$VERSION"), 4, 0, 0, 0)
+    let _ = Win.http_timeouts(session, 10000, 10000, 10000, 30000)
+    let connection = Win.http_connect(session, wide(host), port.to_u16(), 0)
+    let request = Win.http_request(connection, wide("GET"), wide(path), 0, 0, 0, if secure { 0x0080_0000 } else { 0 })
+    let status: u32 = 0
+    let n: u32 = 4
+    let ok = request != 0
+        && Win.http_send(request, 0, 0, 0, 0, 0, 0) != 0
+        && Win.http_receive(request, 0) != 0
+        && Win.http_status(request, 0x2000_0013, 0, mut status, mut n, 0) != 0
+    if !ok {
+        out.error = "network error ${Win.last_error()}"
+    } else if status != 200 {
+        out.error = "the server answers $status"
+    } else {
+        let part: Vec<u8> = Vec.filled(65536, 0)
+        loop {
+            let got: u32 = 0
+            if Win.http_read(request, mut part, 65536, mut got) == 0 {
+                out.error = "network error ${Win.last_error()}"
+                break
+            }
+            if got == 0 { break }
+            out.data.push_bytes(part.view_of()[0..got.to_u64()])
+            if out.data.len() > limit {
+                out.error = "the file is too large"
+                break
+            }
+        }
+    }
+    for h in [request, connection, session] {
+        if h != 0 { let _ = Win.http_close(h) }
+    }
+    out
+}
+
+/// Puts the new program in place of the running one, which Windows allows to be renamed.
+priv fn replace(exe: str, data: Vec<u8>) -> bool needs { std.sys.Fs } {
+    let fresh = "$exe.new"
+    let old = "$exe.old"
+    let gone = !(std.sys.Fs.exists(old) ?? true) || (try std.sys.Fs.remove(old)).is_ok()
+    if gone && (try std.sys.Fs.write(fresh, data)).is_ok() && (try std.sys.Fs.rename(exe, old)).is_ok() {
+        if (try std.sys.Fs.rename(fresh, exe)).is_ok() { return true }
+        let _ = try std.sys.Fs.rename(old, exe)
+    }
+    let _ = try std.sys.Fs.remove(fresh)
+    false
+}
+
+/// Asks the counter to save and quit, and waits until it has.
+priv fn stop_counter() needs { Win } {
+    let window = Win.find_window(wide(NAME), 0)
+    if window == 0 { return }
+    let pid: u32 = 0
+    let _ = Win.window_process(window, mut pid)
+    let process = Win.open_process(0x100000, 0, pid)
+    let _ = Win.post(window, 0x10, 0, 0)
+    if process != 0 {
+        let _ = Win.wait(process, 15000)
+        let _ = Win.close(process)
+    }
+}
+
+/// Answers what went wrong, empty when the new version is running.
+priv fn install(exe: str, r: Release) -> str needs { Win, std.sys.Fs } {
+    let d = download(r.url, 50000000)
+    if !d.error.is_empty() { return d.error }
+    if sha256_hex(d.data) != r.hash { return "Die geladene Datei ist beschädigt." }
+    if !replace(exe, d.data) { return "Die Datei $exe lässt sich nicht ersetzen." }
+    stop_counter()
+    if start_program("\"$exe\"") { return "" }
+    // does not start at all: back to the old one
+    let _ = try std.sys.Fs.remove(exe)
+    let _ = try std.sys.Fs.rename("$exe.old", exe)
+    let _ = start_program("\"$exe\"")
+    "Die neue Version startet nicht."
+}
+
+/// Waits for a good moment to ask something: never in the middle of a game. False when the counter is
+/// gone by then.
+priv fn can_ask() -> bool needs { Win } {
+    while look_for_game().pid != 0 { Win.sleep(10000) }
+    Win.find_window(wide(NAME), 0) != 0
+}
+
+/// Yes or no, in front of everything else.
+priv fn ask(question: str) -> bool needs { Win } {
+    Win.message_box(0, wide(question), wide(TITLE), 0x50024) == 6
+}
+
+/// Asks once whether the counter shall start on its own.
+pub fn offer_autostart(dir: str) needs { Win, std.sys.Fs } {
+    let asked = "$dir\\autostart_asked.txt"
+    if autostart_on() || (std.sys.Fs.exists(asked) ?? true) || !can_ask() { return }
+    let yes = ask("Soll der Counter künftig von selbst da sein, wenn du Elden Ring spielst?\n\nEr startet dann mit Windows, wartet unsichtbar neben der Uhr und zählt los, sobald das Spiel läuft. Ändern kannst du das jederzeit mit Rechtsklick auf sein Symbol.")
+    let note: Vec<u8> = []
+    note.push_str("Diese Datei merkt sich, dass die Frage nach dem automatischen Start beantwortet ist.\r\n")
+    let _ = try std.sys.Fs.write(asked, note)
+    if yes { let _ = write_log(dir, "autostart on, result ${set_autostart(true)}") }
+}
+
+/// The whole update: look, ask, load, check, swap, restart.
+pub fn run_update(exe: str, dir: str) needs { Win, std.sys.Fs } {
+    let d = download(RELEASE, 2000000)
+    // the network may need a moment after Windows has started
+    for _ in 0..4u64 {
+        if d.error.is_empty() { break }
+        let _ = write_log(dir, "update check: ${d.error}")
+        Win.sleep(30000)
+        d = download(RELEASE, 2000000)
+    }
+    if !d.error.is_empty() { return }
+    let .Some(r) = newer_release(std.text.from_utf8_lossy(d.data), VERSION) else { return }
+    let _ = write_log(dir, "update: version ${r.version} is available")
+    if !can_ask() { return }
+    let question = "Version ${r.version} ist da, du hast $VERSION.\n\nJetzt laden und installieren? Der Counter startet danach von selbst neu. Deine Ergebnisse bleiben erhalten."
+    if !ask(question) {
+        let _ = write_log(dir, "update: declined")
+        return
+    }
+    let error = install(exe, r)
+    if error.is_empty() {
+        let _ = write_log(dir, "update: $VERSION replaced by ${r.version}")
+    } else {
+        let _ = write_log(dir, "update failed: $error")
+        let _ = Win.message_box(0, wide("Das Update hat nicht geklappt, es bleibt bei Version $VERSION.\n\n$error"), wide(TITLE), 0x50030)
+    }
+}
+
+/// Removes the previous version after an update. True if there was one.
+pub fn clean_up(exe: str) -> bool needs { Win, std.sys.Fs } {
+    let old = "$exe.old"
+    if !(std.sys.Fs.exists(old) ?? false) { return false }
+    // it may still be busy ending
+    for _ in 0..30u64 {
+        if (try std.sys.Fs.remove(old)).is_ok() { return true }
+        Win.sleep(100)
+    }
+    false
+}
+
+priv fn test_answer(tag: str, name: str, url: str, digest: str) -> str {
+    "{\"id\":1,\"author\":{\"login\":\"x\",\"site_admin\":false},\"tag_name\":\"$tag\",\"body\":\"a \\\"b\\\" \\u00fc\\n[1]\",\"assets\":[{\"name\":\"other.exe\",\"size\":5,\"browser_download_url\":\"https://github.com/o\",\"digest\":null},{\"name\":\"$name\",\"uploader\":{\"id\":2},\"digest\":\"$digest\",\"browser_download_url\":\"$url\"}]}"
+}
+
+test "only newer and complete releases count" {
+    let url = "https://github.com/a/b.exe"
+    let hash = "sha256:${"aB".repeat(32)}"
+    let found = newer_release(test_answer("v2.10.0", FILE, url, hash), "2.9.0")
+    assert found.is_some()
+    if found is .Some(r) { assert r.version == "2.10.0" && r.url == url && r.hash == "ab".repeat(32) }
+    assert newer_release(test_answer("v2.9.0", FILE, url, hash), "2.9.0").is_none()
+    assert newer_release(test_answer("v2.8.9", FILE, url, hash), "2.9.0").is_none()
+    assert newer_release(test_answer("v3", FILE, url, hash), "2.9.0").is_none()
+    assert newer_release(test_answer("v3.0.0", "EldenRingBossCounter-Rust.exe", url, hash), "2.9.0").is_none()
+    assert newer_release(test_answer("v3.0.0", FILE, "https://github.com.evil.example/b.exe", hash), "2.9.0").is_none()
+    assert newer_release(test_answer("v3.0.0", FILE, url, ""), "2.9.0").is_none()
+}
+
+test "broken answers are ignored" {
+    let whole = test_answer("v3.0.0", FILE, "https://github.com/a", "sha256:${"a".repeat(64)}")
+    for n in 0..whole.len() { assert newer_release(whole[0..n], "2.0.0").is_none() }
+    assert newer_release("[".repeat(100000), "2.0.0").is_none()
+}
+
+test "a known hash" {
+    assert sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}

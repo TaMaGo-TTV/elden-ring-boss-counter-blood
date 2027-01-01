@@ -1,0 +1,265 @@
+# Alle Bosse von Elden Ring und Shadow of the Erdtree mit der Nummer, unter der das Spiel den Sieg merkt.
+# R = Region im Grundspiel, D = Region im DLC, B = Boss: Nummer, Name, Ort
+#
+# Aus https://github.com/soarqin/EROverlay (src/boss/data/deude/bosses.json), umgeformt.
+#
+# MIT License
+#
+# Copyright (c) 2023-2025 Soar Qin
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+R	Limgrave
+B	18000850	Soldat Godricks	Friedhof der Gestrandeten
+B	1042360800	Baumwächter	Kirche von Elleh
+B	31150800	Halbmenschen-Herrscher (x2)	Küstenhöhle
+B	30020800	Wachhund des Erdenbaumbegräbnisses	Sturmfuß-Katakomben
+B	31030800	Bestienmensch von Farum Azula	Hainhöhle
+B	32010800	Steingräbertroll	Tunnel von Limgrave
+B	1044360800	Wahnsinniger Kürbiskopf	Ruinen eines Wegpunkts
+B	1044350800	Bluthundritter Darriwil	Siegelgefängnis des Bluthundes
+B	31000800	Patches	Trübflusshöhle
+B	30040800	Grabhüterduellant	Trübflusskatakomben
+B	31170800	Wächtergolem	Hochstraßen-Höhle
+B	30110800	Assassine der Schwarzen Klinge	Todberührte Katakomben
+B	18000800	Baumgeist mit Geschwüren	Grab eines Randvolkshelden
+B	1043360800	Fliegender Drache Agheel	Agheel-See
+B	1045390800	Tibiaseefahrer	Totenwasser-Dorf
+B	1042370800	Schmelztiegelritter	Siegelgefängnis des Sturmhügels
+B	1043370800	Dunkelkavallerist	
+B	1042380800	Todesvogel	
+B	1042380850	Klangperlenjäger	Hütte des Kriegsmeisters
+R	Halbinsel der Tränen
+B	31010800	Runenbär	Erdschlundhöhle
+B	32000800	Schuppenscheusal	Tunnel von Morne
+B	30010800	Wachhund des Erdenbaumbegräbnisses	Katakomben des Pfählers
+B	30000800	Friedhofsschemen	Katakomben des Gräberwalls
+B	31020800	Miranda die faulige Blüte	Höhle des Gräberwalls
+B	1043330800	Avatar des Erdenbaums	Niederer Erdenbaum
+B	1042330800	Uralter Held von Zamor	Siegelgefängnis der Klagen
+B	1044320850	Dunkelkavallerist	Wall von Schloss Morne
+B	1044320800	Todesvogel	
+B	1043300800	Löwenartiges Scheusal	Klagengrab von Morne
+R	Schloss Sturmschleier
+B	10000850	Margit, das Grausame Mal	Schloss Sturmschleier
+B	10000800	Godrick der Verpflanzte	Schloss Sturmschleier
+R	Liurnia das Seenland
+B	31040800	Reinfäule-Ritter	Stillwasserhöhle
+B	31050800	Bluthundritter	Kristallhöhle am See
+B	30060800	Wachhund des Erdenbaumbegräbnisses	Katakomben am Klippenfuß
+B	31060800	Kristallianer (Stab, Speer)	Kristallhöhle der Akademie
+B	32020800	Kristallianer (Ringklinge)	Kristalltunnel von Raya Lucaria
+B	30050800	Friedhofsschemen	Katakomben der Schwarzen Klinge
+B	30050850	Assassine der Schwarzen Klinge	Katakomben der Schwarzen Klinge
+B	30030800	Geisterruferschnecke	Katakomben am Wegesende
+B	10010800	Verpflanzter Spross	Kapelle der Erwartung
+B	1034450800	Schimmersteindrache Smarag	Tempelviertel
+B	1035420800	Maltöter	Dorf der Albinaurics
+B	1034480800	Königliches Gespenst	Königliche Ruinen
+B	1039440800	Tibiaseefahrer	
+B	1033430800	Avatar des Erdenbaums	Konvertierter Turm
+B	1038480800	Avatar des Erdenbaums	Mausoleumsgelände
+B	1038410800	Adan, Dieb des Feuers	Siegelgefängnis der Niedertracht
+B	1033450800	Carianischer Ritter Bols	Siegelgefängnis des Kuckucks
+B	1036500800	Onyxfürst	Siegelgefängnis der Königsgräber
+B	1039430800	Dunkelkavallerist	Brücke der Torstadt
+B	1036480800	Dunkelkavallerist	Kirche von Bellum
+B	1037420800	Todesvogel	Malerische Insel
+B	1036450800	Todesritenvogel	Nordseite der Torstadt
+B	1037460800	Klangperlenjäger	Kirche der Gelübde
+B	1035500800	Königliche Ritterin Loretta	Anwesen von Caria
+B	39200800	Magmalindwurm Makar	Ruinenübersäter Abgrund
+R	Mondlichtaltar
+B	1034420800	Schimmersteindrache Adula	Mondlichtaltar
+B	1033420800	Alecto, Oberhaupt der Schwarzen Klingen	Siegelgefängnis des Oberhaupts
+R	Akademie von Raya Lucaria
+B	14000850	Roter Wolf von Radagon	
+B	14000800	Rennala, Königin des Vollmonds	
+R	Caelid
+B	32070800	Magmalindwurm	Gaeltunnel
+B	30140800	Wachhund des Erdenbaumbegräbnisses (Schwert, Zepter)	Niederer Erdenbaumkatakomben
+B	31210800	Rasender Duellant	Kerkerhöhle
+B	30150800	Friedhofsschemen	Katakomben von Caelid
+B	32080800	Sternenfallbestie	Kristalltunnel von Sellia
+B	31110800	Stinkender Kristallianer (Ringklinge, Speer, Stab)	Sellias Versteck
+B	1048400800	Wahnsinniger Kürbiskopf (Hammer, Flegel)	Ruinen von Caelem
+B	1048370800	Verfallender Ekzykes	Kirche der Seuche
+B	1049390800	Noxmönch & Noxschwertmaid	Sellia, Stadt der Zauberer
+B	1049380800	Kommandant O'Neil	Sumpf von Aeonia
+B	1047400800	Stinkender Avatar	Niederer Erdenbaum
+B	1049370800	Dunkelkavallerist	Südhochstraße von Caelid
+B	1049370850	Todesritenvogel	Südliches Sumpfufer von Aeonia
+B	1051360800	Schmelztiegelritter & Löwenartiges Scheusal	Schloss Rotmähne
+B	1252380800	Sternengeißel Radahn	Klagedünen
+R	Greyolls Drachenhügel
+B	31200800	Reinfäule-Ritter (Speer, Sichel)	Verlassene Höhle
+B	31100800	Bestienmensch von Farum Azula (Beil, Wurfmesser)	Drachenhügelhöhle
+B	30160800	Stinkender Baumgeist	Katakomben der Kriegsopfer
+B	34130800	Apostel der Götterskalpe	Heiliger Turm von Caelid
+B	1051430800	Verehrer der Schwarzen Klinge	Refugium der Bestien
+B	1052410800	Fliegender Drache Greyll	Greyolls Drachenhügel
+B	1051400800	Stinkender Avatar	Niederer Erdenbaum
+B	1049390850	Kriegsmagier Hugues	Siegelgefängnis von Sellia
+B	1052410850	Dunkelkavallerist	Lennes Turm
+B	1048410800	Klangperlenjäger	Hütte des abgeschiedenen Händlers
+R	Altus-Plateau
+B	31190850	Nekromant Garris	Höhle des Weisen
+B	31190800	Assassine der Schwarzen Klinge	Höhle des Weisen
+B	32040800	Steingräbertroll	Alter Altustunnel
+B	32050800	Kristallianer (Speer, Ringklinge)	Altustunnel
+B	1040520800	Assassine der Schwarzen Klinge	Grab des heiligen Helden
+B	30080800	Uralter Held von Zamor	Grab des heiligen Helden
+B	31180800	Maltöter & Miranda die faulige Blüte	Parfümeursgrotte
+B	30120800	Parfümeurin Tricia & Löwenartiges Scheusal	Entstellte Katakomben
+B	30070800	Wachhund des Erdenbaumbegräbnisses	Katakomben von Wyndham
+B	1041520800	Uralter Drache Lansseax	Wallpfad
+B	1038510800	Halbmenschliche Königin Gilika	Ruinen von Lux
+B	1040530800	Blutadliger	Sturmblutruinen
+B	1042550800	Apostel der Götterskalpe	Dominula, Windmühlendorf
+B	1041500800	Sternenfallbestie	Krater des gefallenen Sterns
+B	1041510800	Baumwächter (x2)	
+B	1038520800	Tibiaseefahrer	Ruinen von Wyndham
+B	1041530800	Wurmgesicht	Niederer Erdenbaum
+B	1039500800	Godefroy der Verpflanzte	Siegelgefängnis des goldenen Stammbaums
+B	1039510800	Dunkelkavallerist	Kreuzung der Altus-Hochstraße
+B	1039540800	Elemer von den Dornen	Die Schattenburg
+R	Randgebiete der Hauptstadt
+B	34120800	Onyxfürst	Versiegelter Tunnel
+B	30130800	Grabhüterduellant	Seitengruft von Auriza
+B	30100800	Schmelztiegelritter & Schmelztiegelritter Ordovis	Grab des Helden von Auriza
+B	1045520800	Drachenbaumwächter	Hauptstadtwall
+B	1044530800	Todesvogel	
+B	1043530800	Klangperlenjäger	Hütte des Einsiedlerhändlers
+R	Gelmir
+B	31090800	Halbmenschliche Königin Margot	Vulkanhöhle
+B	31070800	Spross der Fäulnis (x2)	Donnerstromhöhle
+B	30090800	Heldenhafter Roter Wolf	Grab des Helden von Gelmir
+B	1035530800	Magmalindwurm	Festung Laiedd
+B	1036540800	Ausgewachsene Sternenfallbestie	Neuntes Gelmirlager
+B	1037530800	Halbmenschliche Königin Maggie	Einsiedlerdorf
+B	1037540810	Baumgeist mit Geschwüren	Niederer Erdenbaum
+R	Haus Vulkan
+B	16000860	Entführerjungfer (Schwungsichel, Rad)	Unterirdische Inquisitionskammer
+B	16000850	Adliger der Götterskalpe	Tempel von Eiglay
+B	16000800	Götterverschlingende Schlange & Rykard, Fürst der Blasphemie	Haus Vulkan
+R	Leyndell, Königliche Hauptstadt
+B	35000850	Esgar, Priester des Blutes	Katakomben von Leyndell
+B	34140850	Grausamer Zwilling (x2)	Heiliger Turm von Ost-Altus
+B	35000800	Mohg, das Mal	Kathedrale der Verlorenen
+B	11000850	Godfrey, Erster Eldenfürst	Refugium des Erdenbaums
+B	11000800	Morgott, König des Mals	Eldenthron
+R	Verbotene Lande
+B	1048510800	Dunkelkavallerist	
+B	1049520800	Verehrer der Schwarzen Klinge	
+R	Berggipfel der Riesen
+B	30170800	Uralter Held von Zamor	Grab des heroischen Riesentöters
+B	30180800	Baumgeist mit Geschwüren	Katakomben des Riesengipfels
+B	31220800	Apostel der Götterskalpe & Adliger der Götterskalpe & Geisterruferschnecke	Höhle des Geisterrufers
+B	1254560800	Borealis der eisige Nebel	Eisiger See
+B	1052560800	Avatar des Erdenbaums	Niederer Erdenbaum
+B	1053560800	Ritter Vyke der Tafelrundfeste	Siegelgefängnis des Fürstenanwärters
+B	1050570800	Todesritenvogel	
+B	1051570800	Kommandant Niall	Schloss Sol
+B	1252520800	Feuerriese	Flammengipfel
+R	Zerfallendes Farum Azula
+B	13000850	Duo der Götterskalpe	Drachentempel – Altar
+B	13000830	Drachenfürst Placidusax	An der Großen Brücke
+B	13000800	Maliketh, die Schwarze Klinge	
+R	Geweihtes Schneefeld
+B	30200800	Verirrte Imitator-Träne	Geheimpfad zum Haligbaum
+B	30190800	Stinkender Grabhüterduellant	Geweihtes Schneefeld – Katakomben
+B	32110800	Astel, Sterne der Finsternis	Tunnel von Yelough Anix
+B	31120800	Kreuzfahrerscheusal	Höhle der Verlorenen
+B	1050560800	Großer Lindwurm Theodorix	
+B	1050570850	Stinkender Avatar	Niederer Erdenbaum
+B	1248550800	Dunkelkavallerist (Gleve, Flegel)	Inneres Geweihtes Schneefeld
+B	1048570800	Todesritenvogel	
+R	Miquellas Haligbaum
+B	15000850	Loretta, Ritterin des Haligbaums	
+B	15000800	Malenia, Miquellas Klinge & Malenia, Göttin der Fäulnis	
+R	Siofra
+B	12020830	Drachenblutsoldat	Ufer des Siofra
+B	12080800	Ahnengeist	Ufer des Siofra
+B	12020850	Imitator-Träne	
+B	12090800	Königlicher Ahnengeist	Heilighornland
+B	12020800	Tapferer Gargoyle (x2)	Aquädukt am Siofra
+R	Mausoleum der Mohgwyn-Dynastie
+B	12050800	Mohg, Fürst des Blutes	
+R	Ainsel
+B	12010800	Drachenblutsoldat von Nokstella	
+B	12010850	Drachenblutsoldat	
+B	12040800	Astel, Ausgeburt des Abgrunds	Großer Kreuzgang
+R	Tiefen von Tiefwurz
+B	12030390	Schmelztiegelritterin Siluria	
+B	12030800	Fias Held & Zauberer Rogier & Lionel Löwenherz	
+B	12030850	Lichdrache Fortissax	
+R	Leyndell, Aschene Hauptstadt
+B	11050850	Sir Gideon Ofnir der Allwissende	Refugium des Erdenbaums
+B	11050800	Godfrey, Erster Eldenfürst	Eldenthron
+B	19000800	Radagon von der Goldenen Ordnung & Eldenbestie	Gespaltene Marika
+D	Grabfeld-Ebene
+B	2045440800	Geisterflammendrache	
+B	2046410800	Ritter des Einsamen Kerker	Westliches namenloses Mausoleum
+B	43000800	Blutunhold-Anführer	Höhle an der Flussmündung
+B	41020800	Kläger	Kerker des Klägers
+B	41000800	Halbmenschen-Schwertmeister Onze	Kerker von Belurat
+B	20000800	Göttliche Bestie - Tanzender Löwe	Belurat, Turmsiedlung
+B	2048440800	Rellana, Zwillings-Mondritterin	Schloss Ensis
+D	Scadu Altus
+B	2049430800	Geisterflammendrache	
+B	2049450800	Ralva, der große rote Bär	
+B	2044470800	Rugalea, der große rote Bär	Fuß von Rauh
+B	2049440800	Trockenblatt Dane	Ruinen von Moorth
+B	2049430850	Schwarzer Ritter Edredd	Festung des Tadels
+B	2047450800	Schwarzer Ritter Garrew	Nebelriss-Festung
+B	2046450800	Roter Bär	Nördliches namenloses Mausoleum
+B	2051440800	Rakshasa	Östliches namenloses Mausoleum
+B	25000800	Metyr, Mutter der Finger	Kathedrale von Manus Metyr
+B	2051450800	Fürst Ymir, Mutter der Finger	Kathedrale von Manus Metyr
+B	40000800	Todesritter	Nebelriss-Katakomben
+B	40010800	Todesritter	Katakomben am Skorpionsfluss
+B	41010800	Fluchklingen Labirith	Kerker von Bonny
+B	21000850	Goldenes Nilpferd	Schattenbergfried
+B	21010800	Messmer der Pfähler & Böse Schlange Messmer	Schattenbergfried
+D	Uralte Ruinen von Rauh
+B	2046460800	Göttliche Bestie - Tanzender Löwe	
+B	2044450800	Romina, Heilige der Knospe	Kirche der Knospe
+D	Himmelblaues Ufer
+B	2048380850	Geisterflammendrache	
+B	2046380800	Tänzerin von Ranah	Südliches namenloses Mausoleum
+B	22000800	Fäulnisritter	Riss im Steinsarg
+D	Charos verstecktes Grab
+B	2047390800	Todesritenvogel	
+B	2046400800	Halbmenschen-Königin Marigga	
+D	Klingengipfel
+B	2049410800	Klingengipfel-Drachling	Fuß des Klingengipfels
+B	2052400800	Klingengipfel-Drachling	Berghang des Klingengipfels
+B	43010800	Uralter Drachenmensch	Drachengrube
+B	2054390850	Uralter Drache Senessax	Berghang des Klingengipfels
+B	2054390800	Bayle der Schreckliche	Spitze des Klingengipfels
+D	Aussicht von Scadu
+B	2050470800	Baumwächter	Hinterland
+B	2050480860	Baumwächter	Hinterlandbrücke
+B	2052480800	Sternenfallbestie	Fingersteinhügel
+B	2049480800	Kommandant Gaius	
+B	2050480800	Avatar des Scadubaums	Fuß des Scadubaums
+D	Abgrundwald
+B	2052430800	Jori, Ältester Inquisitor	Dunkellichtkatakomben
+B	28000800	Midra, Herr der Rasenden Flamme	Midras Pfarrhaus
+D	Enir-Ilim
+B	20010800	Radahn, versprochener Gemahl & Radahn, Miquellas Gemahl	

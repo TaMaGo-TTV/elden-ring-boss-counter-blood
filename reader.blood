@@ -16,6 +16,7 @@ const BOSS_BARS: u64 = 0x5BF0 // CSFeMan
 const PLAYER: u64 = 0x1E508 // WorldChrMan
 const CHR_SETS: u64 = 0x1DED8 // WorldChrMan
 const SCREEN: u64 = 0x730 // CSMenuMan
+const FLAG_GROUP: u32 = 1000 // flags per group, each group is 125 bytes
 
 @derive(Copy)
 priv struct Section {
@@ -60,10 +61,12 @@ pub struct Reader {
     priv world: u64 = 0
     priv menu: u64 = 0
     priv messages: u64 = 0
+    priv flags: u64 = 0
     priv sections: Vec<Section> = []
     priv scanned: bool = false
     priv world_sure: bool = false
     priv menu_sure: bool = false
+    priv flags_sure: bool = false
     priv vtables: Vec<(u64, u64)> = []
     priv place: str = ""
     priv names: Map<i32, str> = []
@@ -80,7 +83,7 @@ pub fn Reader.new(handle: u64, base: u64) -> Reader { Reader { handle, base } }
 pub fn Reader.ready(r: Reader) -> bool { r.game_data != 0 && r.fe_man != 0 }
 
 /// Every address is confirmed, there is no need to search again.
-pub fn Reader.settled(r: Reader) -> bool { r.ready() && r.world_sure && r.menu_sure }
+pub fn Reader.settled(r: Reader) -> bool { r.ready() && r.world_sure && r.menu_sure && r.flags_sure }
 
 priv fn hex(n: u64) -> str {
     let digits = "0123456789abcdef"
@@ -95,7 +98,7 @@ priv fn hex(n: u64) -> str {
 }
 
 pub fn Reader.report(r: Reader) -> str {
-    "GameDataMan ${hex(r.game_data)}, CSFeMan ${hex(r.fe_man)}, WorldChrMan ${hex(r.world)}, CSMenuMan ${hex(r.menu)}, MsgRepository ${hex(r.messages)}"
+    "GameDataMan ${hex(r.game_data)}, CSFeMan ${hex(r.fe_man)}, WorldChrMan ${hex(r.world)}, CSMenuMan ${hex(r.menu)}, MsgRepository ${hex(r.messages)}, CSEventFlagMan ${hex(r.flags)}"
 }
 
 // plain reads
@@ -173,6 +176,9 @@ const AFTER_GAME_DATA: [u8; 11] = b"\x48\x85\xC0\x74\x05\x48\x8B\x40\x58\xC3\xC3
 const AFTER_GAME_DATA_2: [u8; 17] = b"\x48\x8D\x4D\xC0\x41\xB8\x10\x00\x00\x00\x48\x8B\x10\x48\x83\xC2\x1C"
 const AFTER_WORLD: [u8; 8] = b"\x48\x85\xC0\x74\x0F\x48\x39\x88"
 const AFTER_MESSAGES: [u8; 8] = b"\x44\x0F\xB6\x30\x48\x85\xFF\x75"
+// CSEventFlagMan is loaded with another instruction.
+const FLAGS_HEAD: [u8; 8] = b"\x44\x89\x7C\x24\x28\x4C\x8B\x25"
+const AFTER_FLAGS: [u8; 3] = b"\x4D\x85\xE4"
 const AFTER_MENU: [u8; 16] = b"\x48\x8B\x53\x08\x48\x8B\x92\xD8\x00\x00\x00\x48\x83\xC4\x20\x5B"
 
 priv fn has_at(b: [u8], at: u64, want: [u8], n: u64) -> bool {
@@ -212,6 +218,7 @@ priv fn Reader.scan_code(mut r: Reader) needs { Win } {
     let world: Vec<Found> = []
     let messages: Vec<Found> = []
     let menu: Vec<Found> = []
+    let flags: Vec<Found> = []
     let b: Vec<u8> = []
     for k in 0..r.sections.len() {
         let s = r.sections[k]
@@ -222,10 +229,19 @@ priv fn Reader.scan_code(mut r: Reader) needs { Win } {
             let v: [u8] = b
             let end = std.num.min(CHUNK, if v.len() > 7 { v.len() - 7 } else { 0 })
             for i in 0..end {
-                if v[i] != 0x48 || v[i + 1] != 0x8B { continue }
-                let op = v[i + 2]
                 let which: u64 = 0
-                if op == 0x05 {
+                let tail = i + 7
+                if v[i] == 0x44 {
+                    tail = i + 12
+                    if !has_at(v, i, FLAGS_HEAD, 8) || !has_at(v, tail, AFTER_FLAGS, 3) { continue }
+                    which = 6
+                } else if v[i] != 0x48 || v[i + 1] != 0x8B {
+                    continue
+                }
+                let op = v[i + 2]
+                if which == 6 {
+                    // found above
+                } else if op == 0x05 {
                     if has_at(v, i + 7, AFTER_GAME_DATA, 11) {
                         which = 1
                     } else if has_at(v, i + 7, AFTER_GAME_DATA_2, 17) {
@@ -239,8 +255,8 @@ priv fn Reader.scan_code(mut r: Reader) needs { Win } {
                     if has_at(v, i + 7, AFTER_MENU, 16) { which = 5 }
                 }
                 if which == 0 { continue }
-                let rel: i64 = std.bytes.load_u32_le(v, i + 3).to_i32().to_i64()
-                let target = ((s.at + from + i + 7).to_i64() + rel).to_u64()
+                let rel: i64 = std.bytes.load_u32_le(v, tail - 4).to_i32().to_i64()
+                let target = ((s.at + from + tail).to_i64() + rel).to_u64()
                 let inside = false
                 for q in r.sections {
                     if !q.code && target >= q.at && target < q.at + q.size { inside = true }
@@ -251,7 +267,8 @@ priv fn Reader.scan_code(mut r: Reader) needs { Win } {
                     2 => vote(mut data2, target)
                     3 => vote(mut world, target)
                     4 => vote(mut messages, target)
-                    _ => vote(mut menu, target)
+                    5 => vote(mut menu, target)
+                    _ => vote(mut flags, target)
                 }
             }
             from += CHUNK
@@ -262,11 +279,16 @@ priv fn Reader.scan_code(mut r: Reader) needs { Win } {
     r.world = winner(world)
     r.messages = winner(messages)
     r.menu = winner(menu)
+    r.flags = winner(flags)
 }
 
-const CLASSES: [str; 4] = [".?AVCSFeManImp@CS@@", ".?AVWorldChrManImp@CS@@", ".?AVCSMenuManImp@CS@@", ".?AVGameDataMan@CS@@"]
+// The flag manager starts with its flag memory, so 4 and 5 mean the same.
+const CLASSES: [str; 6] = [
+    ".?AVCSFeManImp@CS@@", ".?AVWorldChrManImp@CS@@", ".?AVCSMenuManImp@CS@@", ".?AVGameDataMan@CS@@",
+    ".?AVCSFD4VirtualMemoryFlag@CS@@", ".?AVCSEventFlagMan@CS@@",
+]
 
-/// Finds the virtual tables of the four classes by their run-time type names.
+/// Finds the virtual tables of the classes by their run-time type names.
 priv fn Reader.find_vtables(mut r: Reader) needs { Win } {
     let types: Vec<(u32, u64)> = []
     let locators: Vec<(u64, u64)> = []
@@ -282,12 +304,12 @@ priv fn Reader.find_vtables(mut r: Reader) needs { Win } {
                 let at = s.at + from
                 let i: u64 = 0
                 if pass == 0 {
-                    while i < CHUNK && i + 32 < v.len() {
+                    while i < CHUNK && i + 40 < v.len() {
                         if v[i] == '.' && v[i + 1] == '?' && v[i + 2] == 'A' {
-                            for c in 0..4u64 {
+                            for c in 0..6u64 {
                                 let n = CLASSES[c].len()
                                 if has_at(v, i, CLASSES[c], n) && v[i + n] == 0 && at + i >= r.base + 16 {
-                                    types.push(((at + i - 16 - r.base).to_u32(), c))
+                                    types.push(((at + i - 16 - r.base).to_u32(), std.num.min(c, 4)))
                                 }
                             }
                         }
@@ -338,6 +360,9 @@ priv fn Reader.scan_objects(mut r: Reader) needs { Win } {
     if !r.menu_sure && r.menu != 0 {
         if r.class_of(r.u64_at(r.ptr(r.menu)) ?? 0) is .Some(c) { r.menu_sure = c == 2 }
     }
+    if !r.flags_sure && r.flags != 0 {
+        if r.class_of(r.u64_at(r.ptr(r.flags)) ?? 0) is .Some(c) { r.flags_sure = c == 4 }
+    }
     let b: Vec<u8> = []
     for k in 0..r.sections.len() {
         let s = r.sections[k]
@@ -362,6 +387,10 @@ priv fn Reader.scan_objects(mut r: Reader) needs { Win } {
                     r.menu_sure = true
                 }
                 if c == 3 && r.game_data == 0 { r.game_data = at }
+                if c == 4 && !r.flags_sure {
+                    r.flags = at
+                    r.flags_sure = true
+                }
                 if r.settled() { return }
             }
             from += CHUNK
@@ -375,7 +404,7 @@ pub fn Reader.locate(mut r: Reader) -> bool needs { Win } {
         r.scanned = true
         r.scan_code()
     }
-    if r.fe_man == 0 || !r.world_sure || !r.menu_sure { r.scan_objects() }
+    if r.fe_man == 0 || !r.world_sure || !r.menu_sure || !r.flags_sure { r.scan_objects() }
     r.ready()
 }
 
@@ -438,6 +467,54 @@ priv fn Reader.find_chr(r: Reader, sel: u32, block: u32) -> u64 needs { Win } {
         if d != 0 { return d }
     }
     0
+}
+
+/// The bytes of a group of flags. A group the game does not have yet is all zero, `.None` when reading
+/// failed.
+priv fn Reader.flag_group(r: Reader, blocks: u64, tree: u64, group: u32) -> Option<Vec<u8>> needs { Win } {
+    let out: Vec<u8> = Vec.filled(125, 0)
+    let node: Vec<u8> = Vec.filled(0x38, 0)
+    let at = r.ptr(tree + 8)
+    for _ in 0..64u64 {
+        if !is_pointer(at) || !r.fill(at, mut node) { return .None }
+        if node[0x19] != 0 { return .Some(out) }
+        let key = std.bytes.load_u32_le(node, 0x20)
+        if key < group {
+            at = std.bytes.load_u64_le(node, 0x10)
+        } else if key > group {
+            at = std.bytes.load_u64_le(node, 0)
+        } else {
+            let kind = std.bytes.load_u32_le(node, 0x28)
+            if kind != 1 && kind != 2 { return .Some(out) }
+            let from = if kind == 2 { std.bytes.load_u64_le(node, 0x30) } else { blocks + 125 * std.bytes.load_u32_le(node, 0x30).to_u64() }
+            if !r.fill(from, mut out) { return .None }
+            return .Some(out)
+        }
+    }
+    .None
+}
+
+/// Which of these event flags are set, `.None` while that cannot be read.
+pub fn Reader.flags_set(r: Reader, flags: Vec<u32>) -> Option<Vec<bool>> needs { Win } {
+    let m: Vec<u8> = Vec.filled(0x40, 0)
+    if r.flags == 0 || !r.fill(r.ptr(r.flags), mut m) { return .None }
+    if std.bytes.load_u32_le(m, 0x1C) != FLAG_GROUP || std.bytes.load_u32_le(m, 0x20) != FLAG_GROUP / 8 { return .None }
+    let blocks = std.bytes.load_u64_le(m, 0x28)
+    let tree = std.bytes.load_u64_le(m, 0x38)
+    let out: Vec<bool> = []
+    let last = std.u32.MAX
+    let bytes: Vec<u8> = []
+    for f in flags {
+        let group = f / FLAG_GROUP
+        let bit = f % FLAG_GROUP
+        if group != last {
+            let .Some(b) = r.flag_group(blocks, tree, group) else { return .None }
+            bytes = b.clone()
+            last = group
+        }
+        out.push(((bytes[(bit / 8).to_u64()].to_u32() >> (7 - bit % 8)) & 1) == 1)
+    }
+    .Some(out)
 }
 
 priv fn Reader.text(r: Reader, f: u64, id: i32) -> str needs { Win } {

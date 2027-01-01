@@ -87,6 +87,8 @@ pub struct TrayData {
 #[link(name = "shell32")]
 #[link(name = "advapi32")]
 #[link(name = "version")]
+#[link(name = "winhttp")]
+#[link(name = "bcrypt")]
 unsafe extern "system" {
     // processes
     safe fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
@@ -105,12 +107,26 @@ unsafe extern "system" {
     fn GetModuleHandleW(name: *const u16) -> Handle;
     pub safe fn GetTickCount64() -> u64;
     fn GetLocalTime(t: *mut [u16; 8]);
+    fn SHGetFolderPathW(h: Handle, folder: i32, token: Handle, flags: u32, path: *mut u16) -> i32;
     fn ShellExecuteW(h: Handle, verb: *const u16, file: *const u16, args: *const u16, dir: *const u16, show: i32) -> usize;
 
     // autostart, only touched from the menu
     fn RegGetValueW(root: usize, key: *const u16, name: *const u16, flags: u32, kind: *mut u32, buf: *mut c_void, n: *mut u32) -> i32;
     fn RegSetKeyValueW(root: usize, key: *const u16, name: *const u16, kind: u32, data: *const c_void, n: u32) -> i32;
     fn RegDeleteKeyValueW(root: usize, key: *const u16, name: *const u16) -> i32;
+
+    // looking for updates
+    fn WinHttpOpen(agent: *const u16, access: u32, proxy: *const u16, bypass: *const u16, flags: u32) -> Handle;
+    safe fn WinHttpSetTimeouts(h: Handle, resolve: i32, connect: i32, send: i32, receive: i32) -> i32;
+    fn WinHttpConnect(session: Handle, host: *const u16, port: u16, zero: u32) -> Handle;
+    fn WinHttpOpenRequest(connection: Handle, verb: *const u16, path: *const u16, version: *const u16, referrer: *const u16, accept: *const c_void, flags: u32) -> Handle;
+    fn WinHttpSendRequest(h: Handle, headers: *const u16, n: u32, data: *const c_void, len: u32, total: u32, context: usize) -> i32;
+    fn WinHttpReceiveResponse(h: Handle, zero: *mut c_void) -> i32;
+    fn WinHttpQueryHeaders(h: Handle, what: u32, name: *const u16, buf: *mut c_void, n: *mut u32, index: *mut u32) -> i32;
+    fn WinHttpReadData(h: Handle, buf: *mut c_void, n: u32, got: *mut u32) -> i32;
+    safe fn WinHttpCloseHandle(h: Handle) -> i32;
+    fn BCryptHash(algorithm: usize, secret: *const c_void, secret_len: u32, data: *const u8, n: u32, out: *mut u8, out_len: u32) -> i32;
+    fn MessageBoxW(h: Handle, text: *const u16, title: *const u16, kind: u32) -> i32;
 
     // windows
     pub safe fn SetProcessDpiAwarenessContext(context: isize) -> i32;
@@ -245,9 +261,18 @@ pub fn local_time() -> [u16; 8] {
     t
 }
 
-pub fn open_folder(path: &str) {
+/// Opens a folder or a file with the program the user has chosen for it.
+pub fn open(path: &str) {
     // SAFETY: both strings are zero-terminated
     unsafe { ShellExecuteW(0, wide("open").as_ptr(), wide(path).as_ptr(), null(), null(), 5) };
+}
+
+/// The user's folder for documents.
+pub fn documents() -> Option<String> {
+    let mut b = [0u16; 260];
+    // SAFETY: the buffer has the size the function asks for
+    let ok = unsafe { SHGetFolderPathW(0, 5, 0, 0, b.as_mut_ptr()) } == 0;
+    ok.then(|| narrow(&b))
 }
 
 const HKCU: usize = 0xFFFF_FFFF_8000_0001;
@@ -271,6 +296,85 @@ pub fn registry_set(key: &str, name: &str, value: Option<&str>) -> i32 {
             None => RegDeleteKeyValueW(HKCU, key.as_ptr(), name.as_ptr()),
         }
     }
+}
+
+struct Web(Handle);
+
+impl Web {
+    fn new(h: Handle) -> Result<Web, String> {
+        if h == 0 { Err(format!("network error {}", GetLastError())) } else { Ok(Web(h)) }
+    }
+}
+
+impl Drop for Web {
+    fn drop(&mut self) {
+        WinHttpCloseHandle(self.0);
+    }
+}
+
+/// Loads an address with at most `limit` bytes. Windows checks the certificate and follows redirects,
+/// but never from https to http.
+pub fn download(url: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let (secure, rest) = match url.strip_prefix("https://") {
+        Some(rest) => (true, rest),
+        None => (false, url.strip_prefix("http://").ok_or("unknown kind of address")?),
+    };
+    let (host, path) = rest.split_once('/').ok_or("address without a path")?;
+    let (host, port) = match host.split_once(':') {
+        Some((host, port)) => (host, port.parse().map_err(|_| "bad port")?),
+        None => (host, if secure { 443 } else { 80 }),
+    };
+    let check = |ok: i32| if ok == 0 { Err(format!("network error {}", GetLastError())) } else { Ok(()) };
+    let agent = wide(concat!("EldenRingBossCounter/", env!("CARGO_PKG_VERSION")));
+    let mut out = vec![];
+    // SAFETY: all strings are zero-terminated and outlive the calls, sizes match the buffers
+    unsafe {
+        let session = Web::new(WinHttpOpen(agent.as_ptr(), 4, null(), null(), 0))?;
+        WinHttpSetTimeouts(session.0, 10000, 10000, 10000, 30000);
+        let connection = Web::new(WinHttpConnect(session.0, wide(host).as_ptr(), port, 0))?;
+        let (verb, path) = (wide("GET"), wide(&format!("/{path}")));
+        let flags = if secure { 0x0080_0000 } else { 0 };
+        let request =
+            Web::new(WinHttpOpenRequest(connection.0, verb.as_ptr(), path.as_ptr(), null(), null(), null(), flags))?;
+        check(WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0))?;
+        check(WinHttpReceiveResponse(request.0, null_mut()))?;
+        let (mut status, mut n) = (0u32, 4);
+        check(WinHttpQueryHeaders(request.0, 0x2000_0013, null(), (&raw mut status).cast(), &mut n, null_mut()))?;
+        if status != 200 {
+            return Err(format!("the server answers {status}"));
+        }
+        let mut part = vec![0u8; 65536];
+        loop {
+            let mut got = 0;
+            check(WinHttpReadData(request.0, part.as_mut_ptr().cast(), part.len() as u32, &mut got))?;
+            if got == 0 {
+                return Ok(out);
+            }
+            out.extend(&part[..got as usize]);
+            if out.len() > limit {
+                return Err("the file is too large".to_string());
+            }
+        }
+    }
+}
+
+/// SHA-256 as lowercase hex, empty if Windows refuses.
+pub fn sha256(data: &[u8]) -> String {
+    let mut out = [0u8; 32];
+    // SAFETY: 0x41 stands for SHA-256, the sizes match the buffers
+    let e = unsafe { BCryptHash(0x41, null(), 0, data.as_ptr(), data.len() as u32, out.as_mut_ptr(), 32) };
+    if e == 0 { out.iter().map(|b| format!("{b:02x}")).collect() } else { String::new() }
+}
+
+/// A question with yes and no, in front of the other windows.
+pub fn ask(title: &str, text: &str) -> bool {
+    // SAFETY: zero-terminated strings; yes/no, question mark, to the front, topmost
+    unsafe { MessageBoxW(0, wide(text).as_ptr(), wide(title).as_ptr(), 0x50024) == 6 }
+}
+
+pub fn tell(title: &str, text: &str) {
+    // SAFETY: zero-terminated strings; OK, exclamation mark, to the front, topmost
+    unsafe { MessageBoxW(0, wide(text).as_ptr(), wide(title).as_ptr(), 0x50030) };
 }
 
 /// An invisible window for the overlay: layered, click-through, topmost, no taskbar button, never active.

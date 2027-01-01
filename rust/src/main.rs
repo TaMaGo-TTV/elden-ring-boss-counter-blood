@@ -10,13 +10,17 @@
 //! The program: waits for the game, attaches by itself, counts, draws and saves.
 #![windows_subsystem = "windows"]
 
+mod bosses;
+mod export;
 mod gdiplus;
 mod reader;
 mod storage;
 mod tracker;
 mod ui;
+mod update;
 mod win;
 
+use bosses::Checklist;
 use gdiplus::Fonts;
 use reader::Reader;
 use std::fs;
@@ -40,7 +44,7 @@ const TASKBAR: u32 = 0x8003;
 const QUIT: u32 = 0x8004;
 const SAVE: u32 = 0x8005;
 
-const KEYS: [i32; 7] = [0x76, 0x77, 0x21, 0x22, 0x24, 0x23, 0x2D]; // F7 F8 PgUp PgDn Home End Insert
+const KEYS: [i32; 8] = [0x76, 0x77, 0x21, 0x22, 0x24, 0x23, 0x2D, 0x2E]; // F7 F8 PgUp PgDn Home End Insert Delete
 
 /// Balloon tips that are shown once per game start.
 #[derive(Clone, Copy, PartialEq)]
@@ -84,13 +88,15 @@ struct App {
     failures: u32,
     saved_at: i64,
     look: Look,
+    list: Checklist,
+    next_list: u64,
     /// Character whose boss names are up to date.
     renamed: String,
     prefix: &'static str,
     last_js: String,
     toast_until: u64,
-    down: [bool; 7],
-    presses: [i64; 7],
+    down: [bool; 8],
+    presses: [i64; 8],
     focused: bool,
     shown: bool,
     signature: String,
@@ -172,6 +178,12 @@ fn autostart_on() -> bool {
     win::registry_get(RUN_KEY, NAME).is_some_and(|v| v == format!("\"{}\"", own_path()))
 }
 
+/// Answers the error number, 0 when it worked.
+fn set_autostart(on: bool) -> i32 {
+    let value = format!("\"{}\"", own_path());
+    win::registry_set(RUN_KEY, NAME, on.then_some(value.as_str()))
+}
+
 fn results_path(dir: &str, b: bool) -> String {
     format!("{dir}\\results_{}.txt", if b { 'b' } else { 'a' })
 }
@@ -244,25 +256,42 @@ impl App {
         let chosen = win::show_menu(
             self.hwnd,
             &[
+                (4, "Statistik exportieren", false),
                 (1, "Ergebnisse öffnen", false),
                 (2, "OBS-Overlay-Ordner öffnen", false),
                 (0, "", false),
-                (3, "Mit Windows starten", on),
+                (3, "Automatisch starten und auf Elden Ring warten", on),
                 (0, "", false),
                 (9, "Beenden", false),
             ],
         );
         match chosen {
-            1 => win::open_folder(&self.dir),
-            2 => win::open_folder(&format!("{}\\obs", self.dir)),
+            1 => win::open(&self.dir),
+            2 => win::open(&format!("{}\\obs", self.dir)),
             3 => {
-                let value = format!("\"{}\"", own_path());
-                let e = win::registry_set(RUN_KEY, NAME, (!on).then_some(value.as_str()));
+                let e = set_autostart(!on);
                 self.log(&format!("autostart {}, result {e}", if on { "off" } else { "on" }));
             }
+            4 => self.export(),
             _ => {}
         }
         chosen == 9
+    }
+
+    /// Writes the statistics of all characters to a web page and opens it.
+    fn export(&mut self) {
+        let [y, mo, _, d, h, mi, ..] = win::local_time();
+        let page = export::page(&self.tracker.data, &format!("{d:02}.{mo:02}.{y:04}, {h:02}:{mi:02} Uhr"));
+        let folder = win::documents().unwrap_or(self.dir.clone());
+        let path = format!("{folder}\\Elden Ring Statistik {y:04}-{mo:02}-{d:02}.html");
+        if write_file(&path, page.as_bytes(), false) {
+            self.log("statistics exported");
+            self.balloon(&format!("Statistik gespeichert: {path}"));
+            win::open(&path);
+        } else {
+            self.log("could not export the statistics");
+            self.balloon(&format!("Die Statistik lässt sich nicht speichern: {path}"));
+        }
     }
 
     // results
@@ -466,7 +495,7 @@ impl App {
     }
 
     fn handle_keys(&mut self, t: u64) {
-        let [f7, f8, up, down, home, end, insert] = std::mem::take(&mut self.presses);
+        let [f7, f8, up, down, home, end, insert, delete] = std::mem::take(&mut self.presses);
         if f8 > 0 {
             let mode = (self.tracker.data.view_mode + f8) % 3;
             self.tracker.data.view_mode = mode;
@@ -475,7 +504,20 @@ impl App {
             self.toast_until = t + 1500;
         }
         self.look.book ^= f7 % 2 == 1;
+        if f7 > 0 || delete > 0 {
+            self.next_list = 0;
+        }
         if !self.look.book {
+            return;
+        }
+        if delete % 2 == 1 {
+            self.look.all ^= true;
+            return;
+        }
+        if self.look.all {
+            let last = self.list.regions.len() as i64 - 1;
+            let at = if home > 0 { 0 } else if end > 0 { last } else { self.look.region as i64 + down - up };
+            self.look.region = at.clamp(0, last) as usize;
             return;
         }
         let Some(i) = self.tracker.data.find(&self.tracker.character) else { return };
@@ -515,6 +557,10 @@ impl App {
             l.selected,
             t.total_deaths()
         );
+        if l.book && l.all {
+            let beaten = self.list.beaten.as_ref().map(|b| b.iter().map(|f| u64::from(*f)).sum::<u64>());
+            return s + &format!("{}|{}|{}|{beaten:?}", t.character, l.region, l.journey);
+        }
         if l.book || card.is_none() {
             s += &(l.igt / 1000).to_string();
         }
@@ -534,7 +580,7 @@ impl App {
         if s == self.signature {
             return;
         }
-        let Some(c) = ui::draw(&self.tracker, &self.look, &self.fonts, area[2] as usize, area[3] as usize) else {
+        let Some(c) = ui::draw(&self.tracker, &self.look, &self.list, &self.fonts, area[2] as usize, area[3] as usize) else {
             self.hide();
             self.signature = s;
             return;
@@ -590,11 +636,14 @@ impl App {
         }
         self.look.igt = o.igt.unwrap_or(self.look.igt);
         self.look.in_game = o.ok && !o.loading;
+        self.look.journey = o.journey;
         let before = self.tracker.is_fighting();
         self.tracker.step(&o, wall());
         if self.look.in_game && self.renamed != self.tracker.character {
             // the bosses of this character get the names the game uses now
             self.renamed = self.tracker.character.clone();
+            self.list.beaten = None;
+            self.next_list = 0;
             let book = self.tracker.data.find(&self.renamed).map(|i| &self.tracker.data.books[i]);
             let keys: Vec<String> = book.map(|b| b.bosses.iter().map(|b| b.id.clone()).collect()).unwrap_or_default();
             for key in keys {
@@ -606,6 +655,16 @@ impl App {
         }
         if !before && self.tracker.is_fighting() {
             self.look.book = false;
+        }
+        // which bosses are defeated, more often while someone looks at the list
+        if self.look.in_game && t >= self.next_list {
+            let flags = self.list.flags();
+            let beaten = g.reader.flags_set(&flags);
+            self.next_list = t + if beaten.is_none() || (self.look.book && self.look.all) { 1000 } else { 10000 };
+            if let Some(b) = beaten {
+                self.tracker.keep_record(o.journey, flags.into_iter().filter(|f| b.contains(f)).collect());
+                self.list.beaten = Some(b);
+            }
         }
         for line in g.reader.logs.drain(..).chain(self.tracker.logs.drain(..)) {
             log(&self.dir, &line);
@@ -723,6 +782,7 @@ fn work(restarted: bool) -> Option<()> {
         guid: [0; 4],
         balloon_icon: 0,
     };
+    let updated = update::clean_up(&own_path());
     let mut a = App {
         dir,
         hwnd,
@@ -740,12 +800,14 @@ fn work(restarted: bool) -> Option<()> {
         failures: 0,
         saved_at: 0,
         look: Look::default(),
+        list: Checklist::load(),
+        next_list: 0,
         renamed: String::new(),
         prefix: "",
         last_js: String::new(),
         toast_until: 0,
-        down: [false; 7],
-        presses: [0; 7],
+        down: [false; 8],
+        presses: [0; 8],
         focused: false,
         shown: false,
         signature: String::new(),
@@ -763,6 +825,13 @@ fn work(restarted: bool) -> Option<()> {
     }
     if first {
         a.balloon("Läuft im Hintergrund. Starte Elden Ring wie gewohnt, gezählt wird automatisch.");
+    }
+    if updated {
+        a.log("updated");
+        a.balloon(&format!("Aktualisiert auf Version {}.", env!("CARGO_PKG_VERSION")));
+    }
+    if !restarted {
+        let _ = std::process::Command::new(own_path()).arg("-update").spawn();
     }
     a.run(win::register_message("TaskbarCreated"));
     a.persist(true);
@@ -797,6 +866,14 @@ fn supervise() -> Option<()> {
 
 fn main() -> std::process::ExitCode {
     let has = |x: &str| std::env::args().any(|a| a == x);
+    if has("-update") {
+        let dir = format!("{}\\{NAME}", std::env::var("APPDATA").unwrap_or_default());
+        let log = |s: &str| log(&dir, s);
+        win::SetProcessDpiAwarenessContext(-4);
+        update::offer_autostart(&dir, log);
+        update::run(&own_path(), log);
+        return 0.into();
+    }
     let done = if has("-worker") { work(has("-restart")) } else { supervise() };
     if done.is_some() { 0 } else { 1 }.into()
 }

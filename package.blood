@@ -1,7 +1,7 @@
 /// Automatic boss, time and death counter for Elden Ring.
 Package {
     name: "erbc"
-    version: "2.0.0"
+    version: "2.2.0"
     entry: "erbc.main"
     windows: Windows {
         icon: "res/icon.ico"
@@ -14,7 +14,7 @@ Package {
         windows: Link {
             c_sources: ["assets.c"]
             c_flags: ["-std=c23"]
-            libs: ["user32", "gdi32", "gdiplus", "shell32", "advapi32", "version"]
+            libs: ["user32", "gdi32", "gdiplus", "shell32", "advapi32", "version", "winhttp"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }

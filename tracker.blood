@@ -65,8 +65,18 @@ pub struct Alias {
     pub to: str
 }
 
+/// What the game itself knows about the bosses, in the current playthrough.
+pub struct Record {
+    /// NG+
+    pub journey: i64
+    /// Flags of the defeated bosses.
+    pub beaten: Vec<u32>
+}
+
 pub struct Book {
     pub name: str
+    /// `.None` until it has been read.
+    pub record: Option<Record> = .None
     pub bosses: Vec<Entry> = []
     pub alias: Vec<Alias> = []
     pub deaths: i64 = 0
@@ -532,6 +542,14 @@ pub fn boss_number(key: str) -> i64 {
         n = n * 10 + (c - '0').to_i64()
     }
     n
+}
+
+/// Keeps what the game says about the bosses of this character.
+pub fn Tracker.keep_record(mut t: Tracker, journey: i64, beaten: Vec<u32>) {
+    let .Some(i) = t.data.find(t.character) else { return }
+    if t.data.books[i].record is .Some(r) && r.journey == journey && r.beaten == beaten { return }
+    t.data.books[i].record = .Some(Record { journey, beaten: beaten.clone() })
+    t.dirty = true
 }
 
 /// A boss got its name from the game, which may run in another language than before.

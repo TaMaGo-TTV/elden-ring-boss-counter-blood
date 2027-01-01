@@ -27,6 +27,19 @@ pub extern service Win {
     fn process_next(h: u64, @ptr mut e: [u8]) -> i32 = "Process32NextW";
     fn module_first(h: u64, @ptr mut e: [u8]) -> i32 = "Module32FirstW";
     fn module_next(h: u64, @ptr mut e: [u8]) -> i32 = "Module32NextW";
+    // looking for updates
+    fn http_open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen";
+    fn http_timeouts(h: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts";
+    fn http_connect(session: u64, @ptr host: [u16], port: u16, zero: u32) -> u64 = "WinHttpConnect";
+    fn http_request(connection: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referrer: u64, accept: u64, flags: u32) -> u64 = "WinHttpOpenRequest";
+    fn http_send(h: u64, headers: u64, n: u32, data: u64, len: u32, total: u32, context: u64) -> i32 = "WinHttpSendRequest";
+    fn http_receive(h: u64, zero: u64) -> i32 = "WinHttpReceiveResponse";
+    fn http_status(h: u64, what: u32, name: u64, mut status: u32, mut n: u32, index: u64) -> i32 = "WinHttpQueryHeaders";
+    fn http_read(h: u64, @ptr mut buf: [u8], n: u32, mut got: u32) -> i32 = "WinHttpReadData";
+    fn http_close(h: u64) -> i32 = "WinHttpCloseHandle";
+    fn message_box(h: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW";
+
+    // the game process
     fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
     fn read_memory(h: u64, addr: u64, @ptr mut buf: [u8], n: u64, got: u64) -> i32 = "ReadProcessMemory";
     fn close(h: u64) -> i32 = "CloseHandle";
@@ -48,6 +61,7 @@ pub extern service Win {
     fn create_file(@ptr path: [u16], access: u32, share: u32, attr: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
     fn set_attributes(@ptr path: [u16], attr: u32) -> i32 = "SetFileAttributesW";
     fn write_file(h: u64, @ptr data: [u8], n: u32, mut done: u32, overlapped: u64) -> i32 = "WriteFile";
+    fn folder_path(h: u64, folder: i32, token: u64, flags: u32, @ptr mut path: [u16]) -> i32 = "SHGetFolderPathW";
     fn shell_open(h: u64, @ptr verb: [u16], @ptr path: [u16], args: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW";
 
     // autostart, only touched from the menu
@@ -98,6 +112,10 @@ pub extern service Win {
     fn class_name() -> u64 = "erbc_class_name";
     fn overlay() -> u64 = "erbc_overlay";
     fn overlay_size() -> u32 = "erbc_overlay_size";
+    fn page() -> u64 = "erbc_page";
+    fn page_size() -> u32 = "erbc_page_size";
+    fn bosses() -> u64 = "erbc_bosses";
+    fn bosses_size() -> u32 = "erbc_bosses_size";
     fn copy_bytes(@ptr mut dst: [u8], src: u64, n: u64) -> u64 = "memcpy";
     fn gp_start(mut token: u64, @ptr input: [u64], out: u64) -> i32 = "GdiplusStartup";
     fn gp_bitmap(w: i32, h: i32, stride: i32, format: i32, bits: u64, mut bmp: u64) -> i32 = "GdipCreateBitmapFromScan0";

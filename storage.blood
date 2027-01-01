@@ -72,6 +72,12 @@ pub fn Data.text(d: Data) -> str {
     for i in books {
         let k: view Book = d.books[i]
         o.push("S\t${escape(k.name)}\t${k.deaths}\t${k.igt}\t${k.correction}\n")
+        // the C++ version skips this line
+        if k.record is .Some(r) {
+            o.push("F\t${r.journey}\t")
+            for j in 0..r.beaten.len() { o.push(if j == 0 { "${r.beaten[j]}" } else { ",${r.beaten[j]}" }) }
+            o.push("\n")
+        }
         let order: Vec<u64> = [j for j in 0..k.bosses.len()]
         order.sort_by { a, b => std.text.cmp(k.bosses[a].id, k.bosses[b].id) }
         for j in order {
@@ -138,7 +144,14 @@ pub fn parse_results(file: [u8]) -> Option<Loaded> {
         } else if p[0] == "O" && n > 4 {
             d.last = LastFight { save: p[1].clone(), key: p[2].clone(), result: p[3].clone(), when: count(p[4]) }
         } else if book is .Some(i) {
-            if p[0] == "B" && n > 9 {
+            if p[0] == "F" && n > 2 {
+                let beaten: Vec<u32> = []
+                for x in p[2].split(",") {
+                    let f: u32 = std.num.parse_u32(x) ?? 0
+                    if f > 0 { beaten.push(f) }
+                }
+                d.books[i].record = .Some(Record { journey: count(p[1]), beaten })
+            } else if p[0] == "B" && n > 9 {
                 let j = d.books[i].at(p[1])
                 d.books[i].bosses[j].label = p[2].clone()
                 d.books[i].bosses[j].short = p[3].clone()
@@ -152,7 +165,14 @@ pub fn parse_results(file: [u8]) -> Option<Loaded> {
             } else if p[0] == "W" && n > 3 && boss is .Some(j) {
                 d.books[i].bosses[j].earlier.push(PastWin { time: count(p[1]), deaths: count(p[2]), when: count(p[3]) })
             } else if p[0] == "A" && n > 2 {
-                d.books[i].alias.push(Alias { from: p[1].clone(), to: p[2].clone() })
+                let known = false
+                for j in 0..d.books[i].alias.len() {
+                    if d.books[i].alias[j].from == p[1] {
+                        d.books[i].alias[j].to = p[2].clone()
+                        known = true
+                    }
+                }
+                if !known { d.books[i].alias.push(Alias { from: p[1].clone(), to: p[2].clone() }) }
             }
         }
     }

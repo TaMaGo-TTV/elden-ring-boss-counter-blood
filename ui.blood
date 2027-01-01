@@ -15,6 +15,7 @@ const MUTED: u32 = 0xFFADA38E
 const GOLD: u32 = 0xFFD6B470
 const BLOOD_RED: u32 = 0xFFB03026
 const RULE: u32 = 0xD2B09258
+const MISSING: u32 = 0xFFCD6A58
 
 pub fn time_text(ms: i64, long: bool) -> str {
     let s = ms / 1000
@@ -220,6 +221,11 @@ pub fn Canvas.draw_text(c: Canvas, f: Fonts, bits: u64) needs { Win } {
 
 pub struct Look {
     pub book: bool = false
+    /// The list shows every boss of the game instead of the own fights.
+    pub all: bool = false
+    /// Chosen region in that list.
+    pub chosen: u64 = 0
+    pub journey: i64 = 0
     pub selected: str = ""
     pub message: str = ""
     pub igt: i64 = 0
@@ -283,6 +289,83 @@ priv fn Canvas.panel(mut c: Canvas, x: f64, y: f64, s: f64, h: f64) {
     }
 }
 
+/// The names of both lists, the open one is marked.
+priv fn Canvas.tabs(mut c: Canvas, f: Fonts, mid: f64, y: f64, all: bool) needs { Win } {
+    c.write(f, "Meine Kämpfe", mid - 130.0, y + 24.0, 29.0, if all { MUTED } else { CREAM }, .Center)
+    c.write(f, "Alle Bosse", mid + 130.0, y + 24.0, 29.0, if all { CREAM } else { MUTED }, .Center)
+    let at = if all { mid + 130.0 } else { mid - 130.0 }
+    c.rule(at - 110.0, y + 70.0, 220.0, 3.0, GOLD, 0.5)
+}
+
+/// Marks the chosen line of a list.
+priv fn Canvas.marker(mut c: Canvas, x: f64, y: f64, s: f64, h: f64) {
+    c.rule(x, y, s, h, 0x3EC4A05C, 0.35)
+    c.rule(x, y, s, 1.0, 0x96C4A05C, 0.35)
+    c.rule(x, y + h - 1.0, s, 1.0, 0x96C4A05C, 0.35)
+}
+
+/// Every boss of the game: the regions on the left, the bosses of the chosen one on the right.
+priv fn draw_checklist(mut c: Canvas, f: Fonts, t: Tracker, look: Look, list: Checklist, sw: f64) needs { Win } {
+    let s = 1120.0
+    let h = 880.0
+    let x = (sw - s) / 2.0
+    let y = 100.0
+    let mid = x + s / 2.0
+    c.panel(x, y, s, h)
+    c.tabs(f, mid, y, true)
+    c.rule(x + 60.0, y + 72.0, s - 120.0, 1.2, RULE, 0.5)
+    c.rule(x + 60.0, y + h - 54.0, s - 120.0, 1.0, RULE, 0.5)
+    c.write(f, "F7 schließen     Entf anderer Reiter     Bild auf / ab Region wählen     Pos1 / Ende erste / letzte Region", mid, y + h - 36.0, 15.0, MUTED, .Center)
+    if !look.has_character || !list.known {
+        c.write(f, "Lade einen Charakter, um zu sehen, welche Bosse noch fehlen.", mid, y + 400.0, 21.0, MUTED, .Center)
+        return
+    }
+    let base = list.total(false)
+    let dlc = list.total(true)
+    let missing = base.all + dlc.all - base.beaten - dlc.beaten
+    let round = if look.journey > 0 { ",  NG+${look.journey}" } else { "" }
+    let rest = if missing == 0 { "alle Bosse besiegt" } else { "$missing Bosse fehlen noch" }
+    c.write(f, f.ellipsize("${t.character}$round,  $rest", 19.0, c.k, s - 80.0), mid, y + 84.0, 19.0, MUTED, .Center)
+
+    let left = x + 44.0
+    let end = x + 400.0
+    let top = y + 120.0
+    for i in 0..list.regions.len() {
+        let r: view Region = list.regions[i]
+        if i == 0 || r.dlc != list.regions[i - 1].dlc {
+            let n = if r.dlc { dlc } else { base }
+            c.write(f, if r.dlc { "Shadow of the Erdtree (DLC)" } else { "Grundspiel" }, left, top, 17.0, GOLD, .Left)
+            c.write(f, "${n.beaten} / ${n.all}", end, top, 17.0, GOLD, .Right)
+            top += 21.0
+        }
+        if i == look.chosen { c.marker(left - 24.0, top - 0.5, end - left + 48.0, 21.0) }
+        let n = r.score()
+        let done = n.beaten == n.all
+        c.write(f, f.ellipsize(r.name, 16.0, c.k, end - left - 90.0), left + 14.0, top, 16.0, if done { MUTED } else { CREAM }, .Left)
+        c.write(f, "${n.beaten} / ${n.all}", end, top, 16.0, if done { GOLD } else { MUTED }, .Right)
+        top += 20.5
+    }
+
+    if look.chosen >= list.regions.len() { return }
+    let r: view Region = list.regions[look.chosen]
+    let from = x + 460.0
+    let to = x + s - 44.0
+    let n = r.score()
+    let done = n.beaten == n.all
+    c.write(f, f.ellipsize(r.name, 23.0, c.k, to - from - 150.0), from, y + 118.0, 23.0, CREAM, .Left)
+    c.write(f, if done { "alle besiegt" } else { "${n.all - n.beaten} von ${n.all} fehlen" }, to, y + 123.0, 18.0, if done { GOLD } else { MISSING }, .Right)
+    c.rule(from - 20.0, y + 150.0, to - from + 40.0, 1.0, RULE, 0.5)
+    for i in 0..r.bosses.len() {
+        let b: view Boss = r.bosses[i]
+        let line = y + 160.0 + i.to_f64() * 26.0
+        let place = f.ellipsize(b.place, 15.0, c.k, 215.0)
+        let room = to - from - 85.0 - (if place.is_empty() { 0.0 } else { f.width(place, 15.0, c.k) + 16.0 })
+        c.write(f, f.ellipsize(b.name, 18.0, c.k, room), from, line, 18.0, if b.beaten { MUTED } else { CREAM }, .Left)
+        c.write(f, place, to - 75.0, line + 2.5, 15.0, MUTED, .Right)
+        c.write(f, if b.beaten { "besiegt" } else { "fehlt" }, to, line, 18.0, if b.beaten { GOLD } else { MISSING }, .Right)
+    }
+}
+
 priv fn draw_book(mut c: Canvas, f: Fonts, t: Tracker, look: Look, sw: f64) needs { Win } {
     let s = 760.0
     let h = 640.0
@@ -290,7 +373,7 @@ priv fn draw_book(mut c: Canvas, f: Fonts, t: Tracker, look: Look, sw: f64) need
     let y = 200.0
     let mid = x + s / 2.0
     c.panel(x, y, s, h)
-    c.write(f, "Bosskämpfe", mid, y + 20.0, 34.0, CREAM, .Center)
+    c.tabs(f, mid, y, false)
     c.rule(x + 60.0, y + 72.0, s - 120.0, 1.2, RULE, 0.5)
     let at = t.data.find(t.character)
     if !look.has_character || at.is_none() {
@@ -315,29 +398,27 @@ priv fn draw_book(mut c: Canvas, f: Fonts, t: Tracker, look: Look, sw: f64) need
         let e: view Entry = b.bosses[v[i]]
         let top = y + 128.0 + (i - from).to_f64() * 43.0
         if i == sel {
-            c.rule(x + 20.0, top, s - 40.0, 40.0, 0x3EC4A05C, 0.35)
-            c.rule(x + 20.0, top, s - 40.0, 1.0, 0x96C4A05C, 0.35)
-            c.rule(x + 20.0, top + 39.0, s - 40.0, 1.0, 0x96C4A05C, 0.35)
+            c.marker(x + 20.0, top, s - 40.0, 40.0)
         }
         let suffix = if e.earlier.is_empty() { "" } else { "  ×${e.earlier.len() + 1}" }
         let name = f.ellipsize(e.label, 20.0, c.k, 380.0 - f.width(suffix, 17.0, c.k))
         c.write(f, "$name$suffix", x + 44.0, top + 8.0, 20.0, if e.beaten { CREAM } else { MUTED }, .Left)
-        c.write(f, deaths_text(e.deaths), x + 530.0, top + 9.0, 18.0, if e.deaths > 0 { 0xFFCD6A58 } else { MUTED }, .Right)
+        c.write(f, deaths_text(e.deaths), x + 530.0, top + 9.0, 18.0, if e.deaths > 0 { MISSING } else { MUTED }, .Right)
         c.write(f, time_text(e.time, false), x + 616.0, top + 9.0, 18.0, CREAM, .Right)
         c.write(f, if e.beaten { "besiegt" } else { "offen" }, x + s - 42.0, top + 9.0, 18.0, if e.beaten { GOLD } else { MUTED }, .Right)
     }
     c.rule(x + 60.0, y + h - 74.0, s - 120.0, 1.0, RULE, 0.5)
     if !v.is_empty() { c.write(f, "$felled von ${v.len()} besiegt", mid, y + h - 62.0, 18.0, CREAM, .Center) }
-    c.write(f, "F7 schließen     Nur zum Korrigieren:  Bild auf / ab wählen,  Pos1 / Ende Tode,  Einfg besiegt", mid, y + h - 34.0, 15.0, MUTED, .Center)
+    c.write(f, "F7 schließen     Entf anderer Reiter     Korrigieren:  Bild auf / ab wählen,  Pos1 / Ende Tode,  Einfg besiegt", mid, y + h - 34.0, 15.0, MUTED, .Center)
 }
 
 /// `.None` when there is nothing to show.
-pub fn draw(t: Tracker, look: Look, f: Fonts, w: u64, h: u64) -> Option<Canvas> needs { Win } {
+pub fn draw(t: Tracker, look: Look, list: Checklist, f: Fonts, w: u64, h: u64) -> Option<Canvas> needs { Win } {
     let k = std.num.max(0.4, h.to_f64() / 1080.0)
     let sw = w.to_f64() / k
     if look.book {
         let c = Canvas.new(0, 0, w, h, k)
-        draw_book(mut c, f, t, look, sw)
+        if look.all { draw_checklist(mut c, f, t, look, list, sw) } else { draw_book(mut c, f, t, look, sw) }
         return .Some(c)
     }
     let card = t.card()

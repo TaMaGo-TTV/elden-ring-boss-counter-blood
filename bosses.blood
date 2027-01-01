@@ -1,0 +1,93 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+/// Every boss of the game, and which of them the current character has defeated.
+namespace erbc
+
+pub struct Boss {
+    /// The event flag the game sets for the win.
+    pub flag: u32
+    pub name: str
+    pub place: str
+    pub beaten: bool = false
+}
+
+pub struct Region {
+    pub name: str
+    pub dlc: bool
+    pub bosses: Vec<Boss> = []
+}
+
+pub struct Checklist {
+    pub regions: Vec<Region> = []
+    /// False until the defeated bosses have been read.
+    pub known: bool = false
+}
+
+/// Defeated bosses and all bosses.
+@derive(Copy)
+pub struct Score {
+    pub beaten: u64 = 0
+    pub all: u64 = 0
+}
+
+/// Reads res/bosses.txt.
+pub fn parse_checklist(text: str) -> Checklist {
+    let c = Checklist {}
+    for line in text.split("\n") {
+        let p = line.split("\t")
+        if p.len() == 2 && (p[0] == "R" || p[0] == "D") {
+            c.regions.push(Region { name: p[1].clone(), dlc: p[0] == "D" })
+        } else if p.len() == 4 && p[0] == "B" && !c.regions.is_empty() {
+            let flag: u32 = std.num.parse_u32(p[1]) ?? 0
+            let last = c.regions.len() - 1
+            c.regions[last].bosses.push(Boss { flag, name: p[2].clone(), place: p[3].clone() })
+        }
+    }
+    c
+}
+
+pub fn Checklist.flags(c: Checklist) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for r in c.regions {
+        for b in r.bosses { out.push(b.flag) }
+    }
+    out
+}
+
+/// Takes over what was read, in the order of `flags`. Answers the flags of the defeated bosses.
+pub fn Checklist.update(mut c: Checklist, set: Vec<bool>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let n: u64 = 0
+    for i in 0..c.regions.len() {
+        for j in 0..c.regions[i].bosses.len() {
+            c.regions[i].bosses[j].beaten = set[n]
+            if set[n] { out.push(c.regions[i].bosses[j].flag) }
+            n += 1
+        }
+    }
+    c.known = true
+    out
+}
+
+pub fn Region.score(r: Region) -> Score {
+    let s = Score { all: r.bosses.len() }
+    for b in r.bosses {
+        if b.beaten { s.beaten += 1 }
+    }
+    s
+}
+
+/// The score of the base game or the DLC.
+pub fn Checklist.total(c: Checklist, dlc: bool) -> Score {
+    let s = Score {}
+    for r in c.regions {
+        if r.dlc == dlc {
+            let n = r.score()
+            s.beaten += n.beaten
+            s.all += n.all
+        }
+    }
+    s
+}

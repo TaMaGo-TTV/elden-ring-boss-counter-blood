@@ -12,13 +12,14 @@
 
 use crate::tracker::{BossBar, Position, Snapshot};
 use crate::win;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // After a game update check these first.
 const BOSS_BARS: u64 = 0x5BF0; // CSFeMan
 const PLAYER: u64 = 0x1E508; // WorldChrMan
 const CHR_SETS: u64 = 0x1DED8; // WorldChrMan
 const SCREEN: u64 = 0x730; // CSMenuMan
+const FLAG_GROUP: u32 = 1000; // flags per group, each group is 125 bytes
 
 const CHUNK: u64 = 0x100000;
 
@@ -54,11 +55,13 @@ pub struct Reader {
     world: u64,
     menu: u64,
     messages: u64,
+    flags: u64,
     sections: Vec<Section>,
     scanned: bool,
     world_sure: bool,
     menu_sure: bool,
-    /// Virtual table and the number of its class in `CLASSES`.
+    flags_sure: bool,
+    /// Virtual table and the number of its class from `CLASSES`.
     vtables: HashMap<u64, usize>,
     place: String,
     names: HashMap<i32, String>,
@@ -121,22 +124,30 @@ fn ident(fmg: i32, block: u32) -> String {
     if overworld(block) { format!("{fmg}@{block:08x}") } else { fmg.to_string() }
 }
 
-/// What the instruction "48 8B op rel32" in front of `after` points to.
+/// Code that loads a static pointer: `head`, the distance to the pointer in 4 bytes, `after`.
 struct Pattern {
-    op: u8,
+    head: &'static [u8],
     after: &'static [u8],
 }
 
-const PATTERNS: [Pattern; 5] = [
-    Pattern { op: 0x05, after: b"\x48\x85\xC0\x74\x05\x48\x8B\x40\x58\xC3\xC3" }, // GameDataMan
-    Pattern { op: 0x05, after: b"\x48\x8D\x4D\xC0\x41\xB8\x10\x00\x00\x00\x48\x8B\x10\x48\x83\xC2\x1C" }, // also GameDataMan
-    Pattern { op: 0x05, after: b"\x48\x85\xC0\x74\x0F\x48\x39\x88" }, // WorldChrMan
-    Pattern { op: 0x3D, after: b"\x44\x0F\xB6\x30\x48\x85\xFF\x75" }, // MsgRepository
-    Pattern { op: 0x0D, after: b"\x48\x8B\x53\x08\x48\x8B\x92\xD8\x00\x00\x00\x48\x83\xC4\x20\x5B" }, // CSMenuMan
+const PATTERNS: [Pattern; 6] = [
+    Pattern { head: b"\x48\x8B\x05", after: b"\x48\x85\xC0\x74\x05\x48\x8B\x40\x58\xC3\xC3" }, // GameDataMan
+    Pattern { head: b"\x48\x8B\x05", after: b"\x48\x8D\x4D\xC0\x41\xB8\x10\x00\x00\x00\x48\x8B\x10\x48\x83\xC2\x1C" }, // also GameDataMan
+    Pattern { head: b"\x48\x8B\x05", after: b"\x48\x85\xC0\x74\x0F\x48\x39\x88" }, // WorldChrMan
+    Pattern { head: b"\x48\x8B\x3D", after: b"\x44\x0F\xB6\x30\x48\x85\xFF\x75" }, // MsgRepository
+    Pattern { head: b"\x48\x8B\x0D", after: b"\x48\x8B\x53\x08\x48\x8B\x92\xD8\x00\x00\x00\x48\x83\xC4\x20\x5B" }, // CSMenuMan
+    Pattern { head: b"\x44\x89\x7C\x24\x28\x4C\x8B\x25", after: b"\x4D\x85\xE4" }, // CSEventFlagMan
 ];
 
-const CLASSES: [&[u8]; 4] =
-    [b".?AVCSFeManImp@CS@@\0", b".?AVWorldChrManImp@CS@@\0", b".?AVCSMenuManImp@CS@@\0", b".?AVGameDataMan@CS@@\0"];
+/// Run-time type names and our number for them. The flag manager starts with its flag memory.
+const CLASSES: [(&[u8], usize); 6] = [
+    (b".?AVCSFeManImp@CS@@\0", 0),
+    (b".?AVWorldChrManImp@CS@@\0", 1),
+    (b".?AVCSMenuManImp@CS@@\0", 2),
+    (b".?AVGameDataMan@CS@@\0", 3),
+    (b".?AVCSFD4VirtualMemoryFlag@CS@@\0", 4),
+    (b".?AVCSEventFlagMan@CS@@\0", 4),
+];
 
 impl Reader {
     pub fn new(handle: win::Handle, base: u64) -> Reader {
@@ -149,13 +160,13 @@ impl Reader {
 
     /// Every address is confirmed, there is no need to search again.
     pub fn settled(&self) -> bool {
-        self.ready() && self.world_sure && self.menu_sure
+        self.ready() && self.world_sure && self.menu_sure && self.flags_sure
     }
 
     pub fn report(&self) -> String {
         format!(
-            "GameDataMan {:x}, CSFeMan {:x}, WorldChrMan {:x}, CSMenuMan {:x}, MsgRepository {:x}",
-            self.game_data, self.fe_man, self.world, self.menu, self.messages
+            "GameDataMan {:x}, CSFeMan {:x}, WorldChrMan {:x}, CSMenuMan {:x}, MsgRepository {:x}, CSEventFlagMan {:x}",
+            self.game_data, self.fe_man, self.world, self.menu, self.messages, self.flags
         )
     }
 
@@ -232,15 +243,16 @@ impl Reader {
 
     fn scan_code(&mut self) {
         // every match is a vote for an address
-        let mut votes: [HashMap<u64, u32>; 5] = Default::default();
+        let mut votes: [HashMap<u64, u32>; 6] = Default::default();
         self.each_part(|s| s.code, 32, |at, b| {
-            for i in 0..b.len().saturating_sub(7).min(CHUNK as usize) {
-                if b[i] != 0x48 || b[i + 1] != 0x8B {
+            for i in 0..b.len().min(CHUNK as usize) {
+                if b[i] != 0x48 && b[i] != 0x44 {
                     continue;
                 }
                 for (p, votes) in PATTERNS.iter().zip(&mut votes) {
-                    if b[i + 2] == p.op && b[i + 7..].starts_with(p.after) {
-                        let target = (at + i as u64 + 7).wrapping_add_signed(i64::from(i32_le(b, i + 3)));
+                    let end = i + p.head.len() + 4;
+                    if b[i..].starts_with(p.head) && b.get(end..).is_some_and(|b| b.starts_with(p.after)) {
+                        let target = (at + end as u64).wrapping_add_signed(i64::from(i32_le(b, end - 4)));
                         if self.sections.iter().any(|q| !q.code && (q.at..q.at + q.size).contains(&target)) {
                             *votes.entry(target).or_default() += 1;
                         }
@@ -249,23 +261,24 @@ impl Reader {
             }
         });
         // most votes, the lowest address on a tie
-        let [data, data2, world, messages, menu] =
+        let [data, data2, world, messages, menu, flags] =
             votes.map(|v| v.into_iter().max_by_key(|(at, n)| (*n, std::cmp::Reverse(*at))).map_or(0, |x| x.0));
         self.game_data = if data != 0 { data } else { data2 };
         self.world = world;
         self.messages = messages;
         self.menu = menu;
+        self.flags = flags;
     }
 
-    /// Finds the virtual tables of the four classes by their run-time type names.
+    /// Finds the virtual tables of the classes by their run-time type names.
     fn find_vtables(&mut self) {
         let base = self.base;
         let mut types = HashMap::new();
         self.each_part(|s| !s.code, 64, |at, b| {
             for i in 0..b.len().min(CHUNK as usize) {
                 if b[i] == b'.' && b[i..].starts_with(b".?AV") {
-                    if let Some(c) = CLASSES.iter().position(|c| b[i..].starts_with(c)) {
-                        types.insert((at + i as u64).wrapping_sub(base + 16) as u32, c);
+                    if let Some(c) = CLASSES.iter().find(|c| b[i..].starts_with(c.0)) {
+                        types.insert((at + i as u64).wrapping_sub(base + 16) as u32, c.1);
                     }
                 }
             }
@@ -310,10 +323,11 @@ impl Reader {
             self.world_sure || confirmed(self.world, 1),
             self.menu_sure || confirmed(self.menu, 2),
             self.game_data != 0,
+            self.flags_sure || confirmed(self.flags, 4),
         ];
-        let mut at = [self.fe_man, self.world, self.menu, self.game_data];
+        let mut at = [self.fe_man, self.world, self.menu, self.game_data, self.flags];
         self.each_part(|s| s.write && !s.code, 0, |from, b| {
-            if sure == [true; 4] {
+            if sure == [true; 5] {
                 return;
             }
             for (i, q) in b.chunks_exact(8).enumerate() {
@@ -327,9 +341,10 @@ impl Reader {
                 }
             }
         });
-        [self.fe_man, self.world, self.menu, self.game_data] = at;
+        [self.fe_man, self.world, self.menu, self.game_data, self.flags] = at;
         self.world_sure = sure[1];
         self.menu_sure = sure[2];
+        self.flags_sure = sure[4];
     }
 
     pub fn locate(&mut self) -> bool {
@@ -340,7 +355,7 @@ impl Reader {
             self.scanned = true;
             self.scan_code();
         }
-        if self.fe_man == 0 || !self.world_sure || !self.menu_sure {
+        if self.fe_man == 0 || !self.world_sure || !self.menu_sure || !self.flags_sure {
             self.scan_objects();
         }
         self.ready()
@@ -374,6 +389,52 @@ impl Reader {
         let world = self.ptr(self.world)?;
         self.chr_in(world, sel >> 20 & 0xFF, sel, block)
             .or_else(|| (0..196).find_map(|k| self.chr_in(world, k, sel, block)))
+    }
+
+    /// The bytes of a group of flags. A group the game does not have yet is all zero, `None` when reading
+    /// failed.
+    fn flag_group(&self, blocks: u64, tree: u64, group: u32) -> Option<[u8; 125]> {
+        let mut at = self.ptr(tree + 8)?;
+        for _ in 0..64 {
+            let node = self.get::<0x38>(at)?;
+            if node[0x19] != 0 {
+                return Some([0; 125]);
+            }
+            let next = match u32_le(&node, 0x20).cmp(&group) {
+                std::cmp::Ordering::Less => u64_le(&node, 0x10),
+                std::cmp::Ordering::Greater => u64_le(&node, 0),
+                std::cmp::Ordering::Equal => {
+                    return match u32_le(&node, 0x28) {
+                        1 => self.get(blocks + 125 * u64::from(u32_le(&node, 0x30))),
+                        2 => self.get(u64_le(&node, 0x30)),
+                        _ => Some([0; 125]),
+                    };
+                }
+            };
+            at = Some(next).filter(|p| is_pointer(*p))?;
+        }
+        None
+    }
+
+    /// Which of these event flags are set, `None` while that cannot be read.
+    pub fn flags_set(&self, flags: &[u32]) -> Option<HashSet<u32>> {
+        let m = self.get::<0x40>(self.ptr(self.flags)?)?;
+        if (u32_le(&m, 0x1C), u32_le(&m, 0x20)) != (FLAG_GROUP, FLAG_GROUP / 8) {
+            return None;
+        }
+        let (blocks, tree) = (u64_le(&m, 0x28), u64_le(&m, 0x38));
+        let mut groups = HashMap::new();
+        let mut set = HashSet::new();
+        for f in flags {
+            let (group, bit) = (f / FLAG_GROUP, f % FLAG_GROUP);
+            if !groups.contains_key(&group) {
+                groups.insert(group, self.flag_group(blocks, tree, group)?);
+            }
+            if groups[&group][bit as usize / 8] >> (7 - bit % 8) & 1 == 1 {
+                set.insert(*f);
+            }
+        }
+        Some(set)
     }
 
     /// Looks an id up in one of the game's text tables.

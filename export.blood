@@ -1,0 +1,17 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+/// The statistics of all characters as one web page. The page does all the work itself, it only gets
+/// the results the way they are saved.
+namespace erbc
+
+/// Fills the template in res/export.html.
+pub fn export_page(template: str, font: [u8], list: str, data: Data, when: str) -> str {
+    let a = std.text.replace(template, "%FONT%", std.enc.base64_str(font, .Standard))
+    let b = std.text.replace(a, "%WHEN%", when)
+    let c = std.text.replace(b, "%VERSION%", VERSION)
+    let d = std.text.replace(c, "%LIST%", list)
+    // last, so that no name is taken for one of the places above
+    std.text.replace(d, "%DATA%", std.text.replace(data.text(), "<", "\\l"))
+}
