@@ -64,6 +64,8 @@ pub struct Reader {
     /// Virtual table and the number of its class from `CLASSES`.
     vtables: HashMap<u64, usize>,
     place: String,
+    /// Map tile the player is on, 0 until it is known.
+    block: u32,
     names: HashMap<i32, String>,
     seen: Vec<SeenBoss>,
     tracks: std::collections::BTreeMap<u64, BarTrack>,
@@ -117,6 +119,20 @@ fn area_of(block: u32) -> String {
 
 fn overworld(block: u32) -> bool {
     matches!(block >> 24, 60 | 61)
+}
+
+/// On the same map, in the overworld at most three tiles away.
+fn close_by(a: u32, b: u32) -> bool {
+    if !overworld(a) || !overworld(b) {
+        return home_of(a) == home_of(b);
+    }
+    // big tiles are 2 or 4 small ones wide
+    let small = |block: u32| {
+        let size = ((block & 255) % 10).min(2);
+        [block >> 16 & 255, block >> 8 & 255].map(|n| (n << size) + (1 << size) / 2)
+    };
+    let (p, q) = (small(a), small(b));
+    a >> 24 == b >> 24 && p[0].abs_diff(q[0]) <= 3 && p[1].abs_diff(q[1]) <= 3
 }
 
 /// Overworld bosses repeat, so the map tile is part of the id.
@@ -391,6 +407,18 @@ impl Reader {
             .or_else(|| (0..196).find_map(|k| self.chr_in(world, k, sel, block)))
     }
 
+    /// What is in the place where a character should be, for the log.
+    fn slot(&self, sel: u32) -> String {
+        let (k, i) = (sel >> 20 & 0xFF, u64::from(sel & 0xFFFFF));
+        let found = || {
+            let set = self.ptr(self.ptr(self.world)? + CHR_SETS + 8 * u64::from(k))?;
+            let capacity = self.u32(set + 0x10)?;
+            let c = self.ptr(self.ptr(set + 0x18)? + 0x10 * i).and_then(|c| self.u64(c + 8));
+            Some(format!("set {k} of {capacity}, there {:016x}", c.unwrap_or(0)))
+        };
+        found().unwrap_or_else(|| format!("no set {k}"))
+    }
+
     /// The bytes of a group of flags. A group the game does not have yet is all zero, `None` when reading
     /// failed.
     fn flag_group(&self, blocks: u64, tree: u64, group: u32) -> Option<[u8; 125]> {
@@ -520,6 +548,7 @@ impl Reader {
             let own = here.is_empty() || area_of(block) == here;
             let key = handle_of(sel, block);
             let fresh = !self.tracks.contains_key(&key);
+            let mut lost = None;
             let t = self.tracks.entry(key).or_insert(BarTrack { place: here.clone(), hp: -1, misses: 0, counts: false });
             if fresh || t.place != here {
                 t.place = here.clone();
@@ -532,16 +561,28 @@ impl Reader {
                 t.hp = hp;
             } else if self.can_resolve {
                 t.misses += 1;
-                t.counts &= t.misses <= 15;
+                // in the overworld the character of a bar can't always be found, the fight goes on anyway
+                let fighting = own && t.hp != 0 && (self.block == 0 || close_by(block, self.block));
+                t.counts = fighting || (t.counts && t.misses <= 15);
+                if t.misses == 16 {
+                    lost = Some((id.clone(), sel, block));
+                }
             }
-            if !t.counts {
+            let counts = t.counts;
+            if let Some((id, sel, block)) = lost {
+                let s = format!("no character for bar {id}: {sel:08x} {block:08x}, player on {:08x}, {}", self.block, self.slot(sel));
+                self.logs.push(s);
+            }
+            if !counts {
                 continue;
             }
             match o.bars.iter_mut().find(|q| q.id == id) {
+                // two of a kind: one that is defeated says nothing about the other
                 Some(q) => {
-                    if let Some(v) = hp {
-                        q.hp = Some(q.hp.unwrap_or(0.0).max(v));
-                    }
+                    q.hp = match (q.hp, hp) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b).filter(|v| *v > 0.0),
+                    };
                 }
                 None => o.bars.push(BossBar { id, label, hp, home: home_of(block) }),
             }
@@ -604,6 +645,7 @@ impl Reader {
             Some((p, block(p + 0x6D0).or_else(|| block(p + 0x30))?))
         });
         if let Some((_, b)) = block {
+            self.block = b;
             self.place = home_of(b);
         }
         o.place = self.place.clone();

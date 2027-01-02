@@ -85,6 +85,8 @@ pub struct Book {
     pub igt: i64 = 0
     /// Deaths the game doesn't know about: manual edits, scripted defeats.
     pub correction: i64 = 0
+    /// False for books of 2.2.0 and older, which forgot the deaths the game did not count.
+    pub checked: bool = false
 }
 
 pub struct LastFight {
@@ -152,6 +154,56 @@ priv fn Book.lookup(b: Book, id: str) -> str {
     ""
 }
 
+/// Is this flag from the place in the key? 1043360800 is tile 43, 36 of the overworld, 30040800 is m30_04.
+priv fn fits(key: str, flag: u32) -> bool {
+    let p = key.split("|")
+    if p.len() < 3 { return false }
+    let q = p[2].split("@")
+    if q.len() > 1 {
+        let b: u32 = (std.num.parse_u64_radix(q[1], 16) ?? 0).to_u32()
+        // big tiles are 2 or 4 small ones wide
+        let size = std.num.min((b & 255) % 10, 2)
+        let x = (b >> 16) & 255
+        let y = (b >> 8) & 255
+        let fx = flag / 1000000 % 100
+        let fy = flag / 10000 % 100
+        if flag / 1000000000 + 59 != b >> 24 { return false }
+        return (fx == x && fy == y) || (fx >> size == x && fy >> size == y)
+    }
+    "m${two(flag / 1000000)}_${two(flag / 10000 % 100)}" == p[1]
+}
+
+priv fn plain_name(s: str) -> str { s.split(" (x")[0].lower() }
+
+/// The flag of a boss we have fought: the one from its place, by name when there are several. 0 when unknown.
+priv fn Book.flag_of(b: Book, id: str, label: str, list: Vec<Boss>) -> u32 {
+    let here: u32 = 0
+    let all: u64 = 0
+    let named: u32 = 0
+    let same: u64 = 0
+    for x in list {
+        if !fits(id, x.flag) { continue }
+        here = x.flag
+        all += 1
+        let hit = false
+        for n in label.split(" & ") {
+            if plain_name(n) == plain_name(x.name) { hit = true }
+        }
+        if hit {
+            named = x.flag
+            same += 1
+        }
+    }
+    if same == 1 { return named }
+    if all != 1 { return 0 }
+    let journey = id.split("|")[0].clone()
+    let n: u64 = 0
+    for e in b.bosses {
+        if e.id.split("|")[0] == journey && fits(e.id, here) { n += 1 }
+    }
+    if n == 1 { here } else { 0 }
+}
+
 const MIN_FIGHT: i64 = 1200
 const LOST_BAR: i64 = 60000
 const SURE_WIN: i64 = 60000
@@ -198,6 +250,11 @@ pub struct Tracker {
     priv owed_deaths: i64 = 0
     priv extra_deaths: i64 = 0
     priv extra_at: i64 = 0
+    priv loaded_since_death: bool = false
+    /// Bars of a boss the game has marked as defeated, they stay on screen for a moment.
+    priv done: Vec<str> = []
+    /// The character whose defeated bosses have been read since it was loaded.
+    priv record_of: str = ""
     priv fighting: bool = false
     priv fight: Fight = Fight {}
     priv has_prev: bool = false
@@ -273,6 +330,9 @@ pub fn Tracker.total_deaths(t: Tracker) -> i64 {
 }
 
 pub fn Tracker.is_fighting(t: Tracker) -> bool { t.fighting }
+
+/// A boss may be marked as defeated any moment.
+pub fn Tracker.is_deciding(t: Tracker) -> bool { t.fighting || (t.has_prev && t.clock - t.prev.at < SURE_WIN) }
 
 priv fn Tracker.rec(mut t: Tracker, save: str, key: str) -> (u64, u64) {
     let i = t.data.at(save)
@@ -350,7 +410,10 @@ pub fn Tracker.step(mut t: Tracker, o: Snapshot, now: i64) {
     if t.fighting && t.fight.saw_loading { t.finish("win", "loading screen", true) }
     if o.bars.is_empty() {
         t.ticks_without_bars += 1
-        if t.ticks_without_bars > 30 { t.last_hp.clear() }
+        if t.ticks_without_bars > 30 {
+            t.last_hp.clear()
+            t.done.clear()
+        }
     } else {
         t.ticks_without_bars = 0
     }
@@ -367,6 +430,7 @@ pub fn Tracker.step(mut t: Tracker, o: Snapshot, now: i64) {
         for p in o.bars {
             if p.id.is_empty() { continue }
             let id = if p.home.is_empty() { "$pre${p.id}" } else { "${o.journey}|${p.home}|${p.id}" }
+            if t.done.contains(id) { continue }
             let hp: Option<f64> = .None
             if p.hp is .Some(v) && std.f64.is_finite(v) { hp = .Some(std.num.clamp(v, 0.0, 1.0)) }
             if hp is .Some(v) {
@@ -555,12 +619,48 @@ pub fn Tracker.keep_total(mut t: Tracker) {
     t.dirty = true
 }
 
-/// Keeps what the game says about the bosses of this character.
-pub fn Tracker.keep_record(mut t: Tracker, journey: i64, beaten: Vec<u32>) {
+/// Keeps what the game says about the bosses of this character, and corrects the fights with it.
+pub fn Tracker.keep_record(mut t: Tracker, journey: i64, beaten: Vec<u32>, list: Vec<Boss>) {
     let .Some(i) = t.data.find(t.character) else { return }
+    let first = t.record_of != t.character
+    t.record_of = t.character.clone()
+    let new: Vec<u32> = []
+    if t.data.books[i].record is .Some(r) && r.journey == journey {
+        for f in beaten {
+            if !r.beaten.contains(f) { new.push(f) }
+        }
+    }
+    for f in new { t.marked(f, first) }
+    // won while the counter was off, or before it used the flags
+    let begins = "$journey|"
+    for j in 0..t.data.books[i].bosses.len() {
+        let id = t.data.books[i].bosses[j].id.clone()
+        if t.data.books[i].bosses[j].beaten || (t.fighting && id == t.fight.key) || !id.starts_with(begins) { continue }
+        let label = t.data.books[i].bosses[j].label.clone()
+        let f = t.data.books[i].flag_of(id, label, list)
+        if f == 0 || !(if first { beaten.contains(f) } else { new.contains(f) }) { continue }
+        t.data.books[i].bosses[j].beaten = true
+        t.data.books[i].bosses[j].sure = true
+        t.data.books[i].bosses[j].when = t.last_wall ?? 0
+        t.dirty = true
+        t.log("win (marked by the game, no fight on): $label")
+    }
     if t.data.books[i].record is .Some(r) && r.journey == journey && r.beaten == beaten { return }
     t.data.books[i].record = .Some(Record { journey, beaten: beaten.clone() })
     t.dirty = true
+}
+
+/// The game has just marked a boss as defeated. That is certain, unlike health and runes.
+priv fn Tracker.marked(mut t: Tracker, flag: u32, first: bool) {
+    if !t.fighting { return }
+    let here = false
+    for id in t.fight.ids {
+        if fits(id, flag) { here = true }
+    }
+    if !here && (first || t.fight.gone_at.is_some()) { return }
+    t.fight.hp = 0.0
+    t.done = t.fight.ids.clone()
+    t.finish("win", "marked by the game", true)
 }
 
 /// A boss got its name from the game, which may run in another language than before.
@@ -898,6 +998,20 @@ priv fn Tracker.abandon(mut t: Tracker, reason: str) {
     }
 }
 
+/// Books of older versions: the total can't be lower than the deaths that were seen.
+priv fn Tracker.check_book(mut t: Tracker, game: i64) {
+    let i = t.data.at(t.character.clone())
+    if t.data.books[i].checked { return }
+    t.data.books[i].checked = true
+    t.dirty = true
+    let c = t.data.books[i].correction
+    let lost = t.data.books[i].deaths + std.num.min(c, 0) - (game + c)
+    if lost > 0 {
+        t.data.books[i].correction += lost
+        t.log("$lost deaths restored that the game did not count")
+    }
+}
+
 priv fn Tracker.die(mut t: Tracker) {
     t.death_pos = t.last_pos
     t.death_place = t.pos_place.clone()
@@ -937,6 +1051,7 @@ priv fn Tracker.check_deaths(mut t: Tracker, o: Snapshot, at: i64) {
         if known < 0 || z < known || z - known > 5 {
             t.owed_deaths = 0
             t.extra_deaths = 0
+            t.check_book(z)
         } else if z > known {
             let n = z - known
             let c = std.num.min(n, t.owed_deaths)
@@ -961,6 +1076,14 @@ priv fn Tracker.check_deaths(mut t: Tracker, o: Snapshot, at: i64) {
     if hp > 0.0 {
         t.zero_since = .None
         t.dead = false
+        // back alive and the game did not count it, as in the Roundtable Hold
+        if t.owed_deaths > 0 && t.loaded_since_death {
+            let i = t.data.at(t.character.clone())
+            t.data.books[i].correction += t.owed_deaths
+            t.dirty = true
+            t.log("not counted by the game: ${t.owed_deaths} deaths")
+            t.owed_deaths = 0
+        }
         return
     }
     if t.zero_since.is_none() {
@@ -976,7 +1099,10 @@ priv fn Tracker.check_deaths(mut t: Tracker, o: Snapshot, at: i64) {
     }
     t.extra_deaths = 0
     t.die()
-    if t.game_deaths.is_some() { t.owed_deaths += 1 }
+    if t.game_deaths.is_some() {
+        t.owed_deaths += 1
+        t.loaded_since_death = false
+    }
 }
 
 priv fn Tracker.on_missing(mut t: Tracker, o: Snapshot, at: i64, dt: i64) {
@@ -998,7 +1124,23 @@ priv fn Tracker.on_missing(mut t: Tracker, o: Snapshot, at: i64, dt: i64) {
             t.finish(result, "no character", true)
         }
     }
+    if o.loading {
+        t.loaded_since_death = true
+        t.done.clear()
+    }
     // travelled somewhere else
     if o.loading && t.closer_at.is_some() { t.gave_up = true }
     if t.has_prev && o.loading { t.prev.saw_loading = true }
+}
+
+test "flags belong to places" {
+    assert fits("0|m60|904500600@3c2b2400", 1043360800)
+    assert !fits("0|m60|904500600@3c2b2400", 1042360800)
+    assert fits("0|m60|1@3c0d0902", 1252380800)
+    assert fits("0|m61|1@3d302c00", 2048440800)
+    assert !fits("0|m61|1@3c302c00", 2048440800)
+    assert fits("0|m30_04|903400300", 30040800)
+    assert fits("0|m10_00|902130000", 10000850)
+    assert !fits("0|m10_01|904690000", 10000850)
+    assert !fits("?", 10000850)
 }

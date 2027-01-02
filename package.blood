@@ -1,7 +1,7 @@
 /// Automatic boss, time and death counter for Elden Ring.
 Package {
     name: "erbc"
-    version: "2.2.0"
+    version: "2.2.1"
     entry: "erbc.main"
     windows: Windows {
         icon: "res/icon.ico"

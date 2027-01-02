@@ -56,6 +56,14 @@ pub fn Checklist.flags(c: Checklist) -> Vec<u32> {
     out
 }
 
+pub fn Checklist.all(c: Checklist) -> Vec<Boss> {
+    let out: Vec<Boss> = []
+    for r in c.regions {
+        for b in r.bosses { out.push(b.clone()) }
+    }
+    out
+}
+
 /// Takes over what was read, in the order of `flags`. Answers the flags of the defeated bosses.
 pub fn Checklist.update(mut c: Checklist, set: Vec<bool>) -> Vec<u32> {
     let out: Vec<u32> = []

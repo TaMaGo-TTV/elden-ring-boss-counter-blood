@@ -11,7 +11,7 @@
 namespace erbc
 
 const NAME: str = "EldenRingBossCounter"
-const VERSION: str = "2.2.0"
+const VERSION: str = "2.2.1"
 const GAME_VERSION: str = "2.7.2"
 const HKCU: u64 = 0xFFFF_FFFF_8000_0001
 const RUN_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
@@ -702,13 +702,20 @@ priv fn App.tick(mut a: App) needs { Win, std.sys.Fs } {
             a.list.known = false
             a.next_list = 0
         }
-        if !before && a.tracker.is_fighting() { a.look.book = false }
+        if !before && a.tracker.is_fighting() {
+            a.look.book = false
+            a.next_list = std.num.min(a.next_list, t + 1000)
+        }
         if a.look.in_game { a.tracker.keep_total() }
-        // which bosses are defeated, more often while someone looks at the list
+        // which bosses are defeated, more often during a fight and while someone looks at the list
         if a.look.in_game && t >= a.next_list {
             let found = a.reader.flags_set(a.list.flags())
-            a.next_list = t + (if found.is_none() || (a.look.book && a.look.all) { 1000 } else { 10000 })
-            if found is .Some(set) { a.tracker.keep_record(o.journey, a.list.update(set)) }
+            let often = found.is_none() || a.tracker.is_deciding() || (a.look.book && a.look.all)
+            a.next_list = t + (if often { 1000 } else { 10000 })
+            if found is .Some(set) {
+                let beaten = a.list.update(set)
+                a.tracker.keep_record(o.journey, beaten, a.list.all())
+            }
         }
     }
 

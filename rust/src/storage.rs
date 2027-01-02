@@ -56,7 +56,7 @@ pub fn text(d: &Data) -> String {
         let _ = writeln!(o, "S\t{}\t{}\t{}\t{}", escape(&k.name), k.deaths, k.igt, k.correction);
         // the C++ version skips these two lines
         if let Some(n) = k.total {
-            let _ = writeln!(o, "T\t{n}");
+            let _ = writeln!(o, "T\t{n}\t{}", u8::from(k.checked));
         }
         if let Some(r) = &k.record {
             let beaten: Vec<String> = r.beaten.iter().map(u32::to_string).collect();
@@ -145,7 +145,10 @@ pub fn parse(file: &[u8]) -> Option<(i64, Data)> {
             ("O", _) if n > 4 => {
                 d.last = LastFight { save: p[1].clone(), key: p[2].clone(), result: p[3].clone(), when: count(&p[4]) };
             }
-            ("T", Some(i)) if n > 1 => d.books[i].total = Some(count(&p[1])),
+            ("T", Some(i)) if n > 1 => {
+                d.books[i].total = Some(count(&p[1]));
+                d.books[i].checked = n > 2 && count(&p[2]) > 0;
+            }
             ("F", Some(i)) if n > 2 => {
                 let beaten = p[2].split(',').filter_map(|f| f.parse().ok()).filter(|f| *f > 0).collect();
                 d.books[i].record = Some(Record { journey: count(&p[1]), beaten });

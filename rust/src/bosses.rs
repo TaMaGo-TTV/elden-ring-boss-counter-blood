@@ -47,6 +47,11 @@ impl Checklist {
         self.regions.iter().flat_map(|r| &r.bosses).map(|b| b.flag).collect()
     }
 
+    /// Flag and name of every boss.
+    pub fn named(&self) -> Vec<(u32, &'static str)> {
+        self.regions.iter().flat_map(|r| &r.bosses).map(|b| (b.flag, b.name)).collect()
+    }
+
     pub fn is_beaten(&self, b: &Boss) -> bool {
         self.beaten.as_ref().is_some_and(|s| s.contains(&b.flag))
     }

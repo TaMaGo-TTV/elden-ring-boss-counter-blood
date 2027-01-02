@@ -1,6 +1,6 @@
 [package]
 name = "elden-ring-boss-counter"
-version = "2.2.0"
+version = "2.2.1"
 edition = "2024"
 rust-version = "1.85"
 description = "Automatic boss, time and death counter for Elden Ring"

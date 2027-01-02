@@ -655,17 +655,20 @@ impl App {
         }
         if !before && self.tracker.is_fighting() {
             self.look.book = false;
+            self.next_list = self.next_list.min(t + 1000);
         }
         if self.look.in_game {
             self.tracker.keep_total();
         }
-        // which bosses are defeated, more often while someone looks at the list
+        // which bosses are defeated, more often during a fight and while someone looks at the list
         if self.look.in_game && t >= self.next_list {
             let flags = self.list.flags();
             let beaten = g.reader.flags_set(&flags);
-            self.next_list = t + if beaten.is_none() || (self.look.book && self.look.all) { 1000 } else { 10000 };
+            let often = beaten.is_none() || self.tracker.is_deciding() || (self.look.book && self.look.all);
+            self.next_list = t + if often { 1000 } else { 10000 };
             if let Some(b) = beaten {
-                self.tracker.keep_record(o.journey, flags.into_iter().filter(|f| b.contains(f)).collect());
+                let set = flags.into_iter().filter(|f| b.contains(f)).collect();
+                self.tracker.keep_record(o.journey, set, &self.list.named());
                 self.list.beaten = Some(b);
             }
         }

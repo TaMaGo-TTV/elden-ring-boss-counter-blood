@@ -17,7 +17,7 @@ Alle Bilder hier zeigen den echten Counter vor einer nachgestellten Szene mit Be
 Alle drei Programme liegen unter [Releases](https://github.com/TaMaGoAway/elden-ring-boss-counter-blood/releases/latest).
 Eine EXE genügt, installiert wird nichts.
 
-| | Blood-Version 2.2.0 | Rust-Version 2.2.0 | C++-Original 1.7.2 |
+| | Blood-Version 2.2.1 | Rust-Version 2.2.1 | C++-Original 1.7.2 |
 | --- | --- | --- | --- |
 | Datei | `EldenRingBossCounter-Blood.exe` | `EldenRingBossCounter-Rust.exe` | `EldenRingBossCounter-Original-1.7.2.exe` |
 | Sprache | Deutsch | Deutsch | Englisch |
@@ -64,7 +64,8 @@ nächsten Start.
 
 ![Liste der eigenen Bosskämpfe mit Toden, Kampfzeit und Ergebnis](bilder/liste-meine-kaempfe.png)
 
-Alle Bosse, gegen die dieser Charakter schon gekämpft hat, mit Toden, Kampfzeit und Ergebnis.
+Alle Bosse, gegen die dieser Charakter schon gekämpft hat, mit Toden, Kampfzeit und Ergebnis. Als besiegt gilt ein Boss,
+sobald das Spiel selbst ihn so speichert.
 Falls der Counter einmal danebenliegt, kannst du es hier berichtigen:
 
 | Taste | Wirkung |

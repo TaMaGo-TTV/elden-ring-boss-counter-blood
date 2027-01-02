@@ -69,6 +69,8 @@ pub struct Reader {
     priv flags_sure: bool = false
     priv vtables: Vec<(u64, u64)> = []
     priv place: str = ""
+    /// Map tile the player is on, 0 until it is known.
+    priv block: u32 = 0
     priv names: Map<i32, str> = []
     priv seen: Vec<SeenBoss> = []
     priv tracks: Vec<BarTrack> = []
@@ -415,7 +417,7 @@ priv fn valid_block(b: u32) -> bool {
     b != std.u32.MAX && a >= 10 && a < 100 && ((b >> 16) & 255) < 100
 }
 
-priv fn two(n: u32) -> str { if n < 10 { "0$n" } else { "$n" } }
+pub fn two(n: u32) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 priv fn home_of(block: u32) -> str {
     if !valid_block(block) { return "" }
@@ -574,6 +576,35 @@ pub fn Reader.name_of(mut r: Reader, id: i32) -> str needs { Win } {
     w
 }
 
+/// The middle of a map tile, counted in small tiles. Big ones are 2 or 4 small ones wide.
+priv fn middle(block: u32) -> (i32, i32) {
+    let size = std.num.min((block & 255) % 10, 2)
+    let half = (1u32 << size) / 2
+    (((((block >> 16) & 255) << size) + half).to_i32(), ((((block >> 8) & 255) << size) + half).to_i32())
+}
+
+/// On the same map, in the overworld at most three tiles away.
+priv fn close_by(a: u32, b: u32) -> bool {
+    let over = (a >> 24 == 60 || a >> 24 == 61) && (b >> 24 == 60 || b >> 24 == 61)
+    if !over { return home_of(a) == home_of(b) }
+    let (px, py) = middle(a)
+    let (qx, qy) = middle(b)
+    a >> 24 == b >> 24 && (px - qx).abs() <= 3 && (py - qy).abs() <= 3
+}
+
+/// What is in the place where a character should be, for the log.
+priv fn Reader.slot(r: Reader, sel: u32) -> str needs { Win } {
+    let k = (sel >> 20) & 0xFF
+    let world = r.ptr(r.world)
+    let set = if world != 0 { r.ptr(world + CHR_SETS + 8 * k.to_u64()) } else { 0 }
+    if set == 0 { return "no set $k" }
+    let .Some(capacity) = r.u32_at(set + 0x10) else { return "no set $k" }
+    let entries = r.ptr(set + 0x18)
+    let c = if entries != 0 { r.ptr(entries + 0x10 * (sel & 0xFFFFF).to_u64()) } else { 0 }
+    let h: u64 = if c != 0 { r.u64_at(c + 8) ?? 0 } else { 0 }
+    "set $k of $capacity, there ${hex8((h >> 32).to_u32())}${hex8((h & 0xFFFF_FFFF).to_u32())}"
+}
+
 priv fn Reader.bars(mut r: Reader, mut o: Snapshot) needs { Win } {
     let f = r.ptr(r.fe_man)
     if f == 0 { return }
@@ -618,11 +649,22 @@ priv fn Reader.bars(mut r: Reader, mut o: Snapshot) needs { Win } {
             r.tracks[at].hp = h.hp
         } else if r.can_resolve {
             r.tracks[at].misses += 1
-            if r.tracks[at].misses > 15 { r.tracks[at].counts = false }
+            // in the overworld the character of a bar can't always be found, the fight goes on anyway
+            let fighting = own && r.tracks[at].hp != 0 && (r.block == 0 || close_by(block, r.block))
+            r.tracks[at].counts = fighting || (r.tracks[at].counts && r.tracks[at].misses <= 15)
+            if r.tracks[at].misses == 16 {
+                r.logs.push("no character for bar $id: ${hex8(sel)} ${hex8(block)}, player on ${hex8(r.block)}, ${r.slot(sel)}")
+            }
         }
         if !r.tracks[at].counts { continue }
         if o.bars.find_index({ q => q.id == id }) is .Some(j) {
-            if hp is .Some(v) { o.bars[j].hp = .Some(std.num.max(o.bars[j].hp ?? 0.0, v)) }
+            // two of a kind: one that is defeated says nothing about the other
+            if o.bars[j].hp is .Some(a) && hp is .Some(b) {
+                o.bars[j].hp = .Some(std.num.max(a, b))
+            } else {
+                let known: f64 = o.bars[j].hp ?? (hp ?? 0.0)
+                o.bars[j].hp = if known > 0.0 { .Some(known) } else { .None }
+            }
         } else {
             o.bars.push(BossBar { id, label, hp, home: home_of(block) })
         }
@@ -690,7 +732,10 @@ priv fn Reader.poll_raw(mut r: Reader) -> Snapshot needs { Win } {
         if !valid_block(block) { block = r.u32_at(player + 0x30) ?? std.u32.MAX }
         if !valid_block(block) { block = std.u32.MAX }
     }
-    if block != std.u32.MAX { r.place = home_of(block) }
+    if block != std.u32.MAX {
+        r.block = block
+        r.place = home_of(block)
+    }
     o.place = r.place.clone()
     let p: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     if player != 0 && block != std.u32.MAX && r.fill(player + 0x6D4, mut p) {

@@ -54,7 +54,7 @@ pub fn checksum(s: [u8]) -> u32 {
     h
 }
 
-priv fn hex8(n: u32) -> str {
+pub fn hex8(n: u32) -> str {
     let digits = "0123456789abcdef"
     let o = std.bytes.Bytes.with_capacity(8)
     for i in 0..8u32 {
@@ -73,7 +73,7 @@ pub fn Data.text(d: Data) -> str {
         let k: view Book = d.books[i]
         o.push("S\t${escape(k.name)}\t${k.deaths}\t${k.igt}\t${k.correction}\n")
         // the C++ version skips these two lines
-        if k.total is .Some(n) { o.push("T\t$n\n") }
+        if k.total is .Some(n) { o.push("T\t$n\t${flag(k.checked)}\n") }
         if k.record is .Some(r) {
             o.push("F\t${r.journey}\t")
             for j in 0..r.beaten.len() { o.push(if j == 0 { "${r.beaten[j]}" } else { ",${r.beaten[j]}" }) }
@@ -147,6 +147,7 @@ pub fn parse_results(file: [u8]) -> Option<Loaded> {
         } else if book is .Some(i) {
             if p[0] == "T" && n > 1 {
                 d.books[i].total = .Some(count(p[1]))
+                d.books[i].checked = n > 2 && count(p[2]) > 0
             } else if p[0] == "F" && n > 2 {
                 let beaten: Vec<u32> = []
                 for x in p[2].split(",") {
